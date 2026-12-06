@@ -88,6 +88,13 @@ grep -q 'redis-check-aof' "$SCRIPT_DIR/restore-prepare.sh" || { echo "Redis 恢�
 grep -Fq 'cp -a /data/appendonlydir "$aof_check_dir/appendonlydir"' "$SCRIPT_DIR/restore-prepare.sh" || { echo "Redis AOF 未复制到可写临时层进行离线校验" >&2; exit 1; }
 grep -q 'target_nanoseconds' "$SCRIPT_DIR/restore-prepare.sh" || { echo "Redis 快照未按精确时间选择" >&2; exit 1; }
 grep -Fq -- '--postgres-target-name "$restore_point"' "$SCRIPT_DIR/restore-drill.sh" || { echo "恢复演练未使用已归档的命名恢复点" >&2; exit 1; }
+
+drill_unit="$BACKEND_DIR/ops/wenyousite-restore-drill.service"
+grep -Fxq 'ProtectSystem=strict' "$drill_unit" || { echo "恢复演练未保留只读系统沙箱" >&2; exit 1; }
+sed -n 's/^ReadWritePaths=//p' "$drill_unit" | tr '[:blank:]' '\n' | grep -Fx '/var/lib/wenyousite/deploy.lock' >/dev/null || {
+  echo "恢复演练无法在只读系统沙箱中打开共享部署锁" >&2
+  exit 1
+}
 grep -q 'pgbackrest.conf:/run/secrets/wenyousite/pgbackrest.conf:ro' "$SCRIPT_DIR/restore-prepare.sh" || { echo "PITR 启动缺少 WAL 拉取配置" >&2; exit 1; }
 grep -q 'listen_addresses=' "$SCRIPT_DIR/restore-prepare.sh" || { echo "PITR 校验实例未关闭 TCP 监听" >&2; exit 1; }
 grep -q 'replace_active_volumes' "$SCRIPT_DIR/restore-activate.sh" || { echo "恢复卷没有单文件原子切换" >&2; exit 1; }

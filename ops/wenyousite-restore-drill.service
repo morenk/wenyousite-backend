@@ -17,5 +17,6 @@ NoNewPrivileges=true
 PrivateTmp=true
 ProtectHome=true
 ProtectSystem=strict
-ReadWritePaths=/var/lib/wenyousite/restore-candidates /var/lib/wenyousite/backup-state /var/cache/wenyousite/restic /run/lock
+# 与部署和恢复切换共用同一锁文件；部署入口在安装本 unit 前创建它。
+ReadWritePaths=/var/lib/wenyousite/restore-candidates /var/lib/wenyousite/backup-state /var/cache/wenyousite/restic /run/lock /var/lib/wenyousite/deploy.lock
 RestrictAddressFamilies=AF_UNIX AF_INET AF_INET6
