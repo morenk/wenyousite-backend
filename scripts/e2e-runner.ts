@@ -23,6 +23,7 @@ import { processStart } from './e2e-processes';
 import { ObjectStorageService } from '../src/storage/object-storage.service';
 
 const SUITES: Record<string, [string, string]> = {
+  'thread-export': ['thread-export.integration.ts', 'THREAD_EXPORT_TEST_ENV'],
   'text-font-v2': ['text-font-v2.integration.ts', 'TEXT_FONT_V2_TEST_ENV'],
   audio: ['audio.integration.ts', 'AUDIO_TEST_ENV'],
   'text-font': ['text-font.integration.ts', 'TEXT_FONT_TEST_ENV'],
@@ -283,7 +284,7 @@ export async function run(args = process.argv.slice(2)) {
       }
       const suites = options.includes('--full') ? Object.keys(SUITES).filter((key) => key !== 'search')
         : options.filter((o) => o.startsWith('--suite=')).map((o) => o.slice(8));
-      const httpSuites = ['text-font-v2', 'thread-action-counts', 'text-font', 'text-color', 'audio', 'rp-profile', 'role-mentions', 'thread-identity', 'discussion-navigation', 'private-invite-reuse', 'gallery', 'profile-follow-counts', 'post-edited-time'];
+      const httpSuites = ['thread-export', 'text-font-v2', 'thread-action-counts', 'text-font', 'text-color', 'audio', 'rp-profile', 'role-mentions', 'thread-identity', 'discussion-navigation', 'private-invite-reuse', 'gallery', 'profile-follow-counts', 'post-edited-time'];
       for (const key of suites.filter(key => httpSuites.includes(key))) {
         const [script, flag] = SUITES[key];
         await runScript(script, { [flag]: 'test' });

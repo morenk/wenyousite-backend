@@ -25,6 +25,7 @@ import { ThreadReactionService } from './thread-reaction.service';
 import { ThreadInviteService } from './thread-invite.service';
 import { ObjectStorageModule } from '../storage/object-storage.module';
 import { ThreadExportService } from './thread-export.service';
+import { ThreadExportFontService } from './thread-export-font.service';
 
 /** 主题帖模块：CRUD、参与人管理、标签关联 */
 @Module({
@@ -53,6 +54,7 @@ import { ThreadExportService } from './thread-export.service';
     ThreadReactionService,
     ThreadInviteService,
     ThreadExportService,
+    ThreadExportFontService,
   ],
   exports: [ThreadsService],
 })

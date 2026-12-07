@@ -15,6 +15,7 @@
     "e2e-resources.ts",
     "e2e-guard.ts",
     "e2e-runner.ts",
+    "thread-export.integration.ts",
     "content-write-consistency.integration.ts",
     "aggregate-transaction.integration.ts",
     "redis-failure.integration.ts",

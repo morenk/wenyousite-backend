@@ -150,6 +150,7 @@ describe('renderExportContent', () => {
       undefined as never,
       undefined as never,
       undefined as never,
+      undefined as never,
     );
     const archive = (format: ThreadExportFormat) =>
       (
@@ -213,6 +214,7 @@ describe('ThreadExportService 资源边界', () => {
       { assertAccessible: jest.fn().mockResolvedValue(undefined), assertCanManage: jest.fn().mockResolvedValue(undefined) } as never,
       storage as never, stickers as never, { get: () => 'https://wenyou.site' } as never,
       { project: jest.fn().mockImplementation(async (value) => value) } as never,
+      { prepare: jest.fn().mockResolvedValue(new Map()) } as never,
     );
     return { service, tx, storage, stickers };
   }

@@ -1,7 +1,7 @@
-import { projectTextColors, projectTextFonts, stripTextStyles } from '../common/text-colors';
+import { projectTextColors, projectTextFonts } from '../common/text-colors';
 import { IdentityProjectionService } from '../thread-identities/identity-projection.service';
 import { visiblePostWhere, visibleThreadOwnerWhere, unblockedUserSql } from '../access/block-visibility.where';
-import { Injectable, HttpException, HttpStatus, PayloadTooLargeException, ServiceUnavailableException } from '@nestjs/common';
+import { Injectable, HttpException, HttpStatus, PayloadTooLargeException } from '@nestjs/common';
 import { ConfigService } from '@nestjs/config';
 import { Prisma } from '@prisma/client';
 import archiver, { type Archiver } from 'archiver';
@@ -20,12 +20,19 @@ import {
   INTERNAL_REFERENCE_DEFAULT_LABEL,
   INTERNAL_REFERENCE_INVITE_PREVIEW_LABEL,
 } from '../common/internal-reference';
-import { DEACTIVATED_USER_NAME } from '../common/user-summary';
 import { ErrorCode } from '../common/exceptions/error-codes';
 import { BusinessException, notFound } from '../common/exceptions/business.exception';
 import { ThreadExportFormat, type ThreadExportDto } from './dto/thread-export.dto';
 import { authorSelect, notDeleted } from '../common/prisma-helpers';
 import { threadCategoryInfoSelect } from '../taxonomy/thread-category-info';
+import { ThreadExportFontService } from './thread-export-font.service';
+import { buildExportHtmlDocument, redactExportInvites, renderExportHtmlContent, renderReadablePlainText } from './thread-export-renderer';
+import { buildMarkdown, buildReadableArchive } from './thread-export-document';
+import { extractMarkdownAudioLinks } from '../media/audio-links';
+import { AUDIO_MAX_DURATION_MS } from '../media/audio-policy';
+
+export { renderReadablePlainText as renderExportPlainText } from './thread-export-renderer';
+export { formatExportTime } from './thread-export-document';
 
 const EXPORT_POST_LIMIT = 10_000;
 const EXPORT_TEXT_BYTES = 16 * 1024 * 1024;
@@ -50,7 +57,7 @@ const exportThreadInclude = (viewerId: string) => ({
             orderBy: { sortOrder: 'asc' as const },
             include: {
               media: {
-                select: { url: true, key: true, contentType: true, status: true },
+                select: { url: true, key: true, contentType: true, status: true, deletionClaimedAt: true, purpose: true, durationMs: true, size: true },
               },
             },
           },
@@ -60,8 +67,8 @@ const exportThreadInclude = (viewerId: string) => ({
   },
 } satisfies Prisma.ThreadInclude);
 
-type ExportThread = Prisma.ThreadGetPayload<{ include: ReturnType<typeof exportThreadInclude> }>;
-type ExportPost = ExportThread['subthreads'][number]['posts'][number];
+export type ExportThread = Prisma.ThreadGetPayload<{ include: ReturnType<typeof exportThreadInclude> }>;
+export type ExportPost = ExportThread['subthreads'][number]['posts'][number];
 
 export interface ThreadExportOptions {
   format: ThreadExportFormat;
@@ -93,9 +100,11 @@ export interface RenderContext {
   diceRolls: ReadonlyArray<ThreadExportDiceRoll>;
 }
 
-interface RenderedPost {
+export interface RenderedPost {
   post: ExportPost;
   markdown: string;
+  text: string;
+  html: string;
 }
 
 const IMAGE_PATTERN = /!\[([^\]\n]*)\]\(\s*([^\s)]+)(?:\s+["']([^"'\n]*)["'])?\s*\)/gu;
@@ -116,25 +125,6 @@ const EXPORT_FILENAME_FALLBACK = '未命名主题帖';
 const EXPORT_FILENAME_MAX_LENGTH = 80;
 const EXPORT_FILENAME_UNSAFE_PATTERN = /[\p{Cc}<>:"/\\|?*]/gu;
 const EXPORT_FILENAME_RESERVED_PATTERN = /^(?:con|prn|aux|nul|com[1-9]|lpt[1-9])$/iu;
-const EXPORT_TIME_FORMATTER = new Intl.DateTimeFormat('en-US', {
-  timeZone: 'Asia/Shanghai',
-  calendar: 'gregory',
-  numberingSystem: 'latn',
-  year: 'numeric',
-  month: '2-digit',
-  day: '2-digit',
-  hour: '2-digit',
-  minute: '2-digit',
-  second: '2-digit',
-  hourCycle: 'h23',
-});
-
-export function formatExportTime(value: Date): string {
-  const parts = Object.fromEntries(
-    EXPORT_TIME_FORMATTER.formatToParts(value).map(({ type, value: part }) => [type, part]),
-  );
-  return `${parts.year}-${parts.month}-${parts.day} ${parts.hour}:${parts.minute}:${parts.second}（北京时间）`;
-}
 
 export function getExportMediaExtension(contentType: string | null): string {
   const mediaType = contentType?.split(';', 1)[0].trim().toLowerCase();
@@ -266,139 +256,6 @@ function isEscaped(content: string, index: number): boolean {
   return slashes % 2 === 1;
 }
 
-export function renderExportPlainText(markdown: string): string {
-  let marker = '\uE091';
-  while (markdown.includes(marker)) marker += '\uE091';
-  const literals: string[] = [];
-  // 去除样式会安全转义字面标点；先保护它们，再沿用档案原有的结构清理。
-  const projected = stripTextStyles(markdown).replace(/&#(\d+);/gu, (entity, digits: string) => {
-    const point = Number(digits);
-    if (point < 1 || point > 0x10ffff || (point >= 0xd800 && point <= 0xdfff)) return entity;
-    literals.push(String.fromCodePoint(point)); return `${marker}${literals.length - 1}END`;
-  }).replace(/\\([!-/:-@[-`{-~])/gu, (_match, literal: string) => {
-    literals.push(literal);
-    return `${marker}${literals.length - 1}END`;
-  });
-  let text = projected
-    .replace(/^\s*\[wenyousite-align-v\d+-[a-z][a-z-]*\]: #[\t ]*$/gmu, '')
-    .replace(/!\[[^\]]*\]\([^)]*\)/gu, '[图片]')
-    .replace(/<br\s*\/?>(?=\s*$)/gimu, '\n')
-    .replace(/(^|\n)```[\s\S]*?```(?=\n|$)/gu, '$1')
-    .replace(/\[([^\]]+)\]\([^)]*\)/gu, '$1')
-    .replace(/[*_~`>#]/gu, '')
-    .replace(/^\s*[-+]\s+/gmu, '')
-    .replace(/\n{3,}/gu, '\n\n')
-    .trim();
-  literals.forEach((literal, index) => { text = text.replace(`${marker}${index}END`, literal); });
-  return text;
-}
-
-function displayName(user: { username: string; deletedAt: Date | null; rpIdentity?: { nickname: string } | null }): string {
-  return user.deletedAt ? DEACTIVATED_USER_NAME : user.rpIdentity?.nickname ?? user.username;
-}
-
-function postHeading(
-  threadId: string,
-  post: ExportPost,
-  options: ThreadExportOptions,
-  webUrl: string,
-  headingLevel = 3,
-): string {
-  const parts: string[] = [];
-  if (
-    post.kind === 'FLOOR' &&
-    !post.parentPostId &&
-    options.includeFloorNumbers &&
-    post.floorNumber != null
-  ) {
-    parts.push(`第${post.floorNumber}楼`);
-  } else if (post.kind === 'FLOOR' && post.parentPostId) {
-    parts.push('回复');
-  } else if (post.kind === 'FLOOR') {
-    parts.push('楼层');
-  } else {
-    parts.push('正文');
-  }
-  if (options.includeAuthors) parts.push(displayName(post.author));
-  if (options.includeTimestamps) parts.push(formatExportTime(post.createdAt));
-  if (options.includeReplyTargets && post.replyToPost) {
-    parts.push(`回复 @${displayName(post.replyToPost.author)}`);
-  }
-  if (options.includeSourceLinks) {
-    parts.push(`[来源](${new URL(`/threads/${threadId}?post=${post.id}`, webUrl).toString()})`);
-  }
-  return `${'#'.repeat(headingLevel)} ${parts.join(' · ')}`;
-}
-
-function buildMarkdown(
-  thread: ExportThread,
-  rendered: ReadonlyMap<string, RenderedPost>,
-  options: ThreadExportOptions,
-  webUrl: string,
-): string {
-  const lines = [`# ${thread.title?.trim() || '未命名主题帖'}`, ''];
-  lines.push(`- 导出范围：已发布主题帖的可见正文、楼层和回复`);
-  if (options.includeAuthors) lines.push(`- 楼主：${displayName(thread.owner)}`);
-  if (thread.categoryDefinition?.name) lines.push(`- 分类：${thread.categoryDefinition.name}`);
-  const tags = thread.topicTags.map(({ tag }) => tag.name);
-  if (tags.length > 0) lines.push(`- 标签：${tags.join('、')}`);
-  if (options.includeTimestamps) {
-    lines.push(`- 创建时间：${formatExportTime(thread.createdAt)}`);
-    if (thread.publishedAt) lines.push(`- 发布时间：${formatExportTime(thread.publishedAt)}`);
-  }
-  if (options.includeSourceLinks) {
-    lines.push(`- 主题来源：[打开主题帖](${new URL(`/threads/${thread.id}`, webUrl).toString()})`);
-  }
-  lines.push('');
-
-  for (const subthread of thread.subthreads) {
-    lines.push(`## ${subthread.title}`, '');
-    const posts = subthread.posts;
-    const body = posts.find((post) => post.kind === 'BODY');
-    if (body) {
-      const item = rendered.get(body.id);
-      if (item) lines.push(postHeading(thread.id, body, options, webUrl), '', item.markdown, '');
-    }
-    const floors = posts
-      .filter((post) => post.kind === 'FLOOR' && !post.parentPostId)
-      .sort(
-        (left, right) =>
-          (left.floorNumber ?? Number.MAX_SAFE_INTEGER) -
-          (right.floorNumber ?? Number.MAX_SAFE_INTEGER),
-      );
-    const replies = new Map<string | null, ExportPost[]>();
-    for (const post of posts) {
-      if (post.kind !== 'FLOOR' || !post.parentPostId) continue;
-      const children = replies.get(post.parentPostId) ?? [];
-      children.push(post);
-      replies.set(post.parentPostId, children);
-    }
-    for (const floor of floors) {
-      const item = rendered.get(floor.id);
-      if (!item) continue;
-      lines.push(postHeading(thread.id, floor, options, webUrl), '', item.markdown, '');
-      const appendReplies = (parentId: string, headingLevel: number) => {
-        const children = (replies.get(parentId) ?? []).sort(
-          (left, right) =>
-            left.createdAt.getTime() - right.createdAt.getTime() || left.id.localeCompare(right.id),
-        );
-        for (const reply of children) {
-          const replyItem = rendered.get(reply.id);
-          if (!replyItem) continue;
-          lines.push(
-            postHeading(thread.id, reply, options, webUrl, headingLevel),
-            '',
-            replyItem.markdown,
-            '',
-          );
-          appendReplies(reply.id, Math.min(6, headingLevel + 1));
-        }
-      };
-      appendReplies(floor.id, 4);
-    }
-  }
-  return `${lines.join('\n').trim()}\n`;
-}
 
 @Injectable()
 export class ThreadExportService {
@@ -411,12 +268,12 @@ export class ThreadExportService {
     private readonly stickers: StickerContentService,
     private readonly config: ConfigService,
     private readonly identities: IdentityProjectionService,
+    private readonly fonts: ThreadExportFontService,
   ) {}
 
   async createArchive(threadId: string, userId: string, input: ThreadExportDto, markdownContractVersion?: number, textColorVersion?: number, textFontVersion?: number) {
     await this.threadAccess.assertAccessible(threadId, userId);
     await this.threadAccess.assertCanManage(threadId, userId);
-    if (input.format === ThreadExportFormat.HTML) throw new ServiceUnavailableException('HTML 导出实现尚未启用');
     if (this.exporting) throw new HttpException('已有档案正在导出，请稍后再试', HttpStatus.TOO_MANY_REQUESTS);
     this.exporting = true;
     try {
@@ -450,40 +307,52 @@ export class ThreadExportService {
     }, { isolationLevel: Prisma.TransactionIsolationLevel.RepeatableRead });
     if (!thread) throw notFound(ErrorCode.THREAD_NOT_FOUND, '仅可导出已发布主题帖');
 
-    await this.identities.project(thread, { viewerId: userId, markdownContractVersion });
-    projectTextFonts(thread, textFontVersion);
-    projectTextColors(thread, textColorVersion);
+    const options = normalizeOptions(input);
+    await this.identities.project(thread, { viewerId: userId, markdownContractVersion: options.format === ThreadExportFormat.HTML ? 6 : markdownContractVersion });
     const sources = markdownContractVersion === 6 ? JSON.stringify({
       markdownContractVersion: 6, threadId,
       warning: '此清单保存原始源码与插入快照，即使帖内身份关闭仍包含历史称呼；普通 md/txt 为安全显示副本，不能替代此源回写。',
       posts: thread.subthreads.flatMap(subthread => subthread.posts.map(post => ({
-        postId: post.id, content: post.content,
+        postId: post.id, content: redactExportInvites(post.content),
         mentionIdentities: (post as ExportPost & { mentionIdentities?: unknown }).mentionIdentities ?? [],
       }))),
     }, null, 2) : undefined;
-    const options = normalizeOptions(input);
     const warnings = new Set<string>();
     const assets = await this.prepareAssets(thread, options, warnings);
+    const fonts = options.format === ThreadExportFormat.HTML
+      ? await this.fonts.prepare(thread.subthreads.flatMap((subthread) => subthread.posts.map((post) => post.content)), warnings)
+      : new Map();
+    for (const font of fonts.values()) for (const asset of font.assets) assets.set(asset.path, asset);
     const webUrl = this.config.get<string>('app.webUrl') || 'https://wenyou.site';
+    const wantsMarkdown = options.format === ThreadExportFormat.MARKDOWN || options.format === ThreadExportFormat.BOTH;
+    const wantsText = options.format === ThreadExportFormat.TXT || options.format === ThreadExportFormat.BOTH;
     const rendered = new Map<string, RenderedPost>();
     for (const subthread of thread.subthreads) {
       for (const post of subthread.posts) {
         if (post.kind !== 'BODY' && post.kind !== 'FLOOR') continue;
+        const content = exportMentionContent(post);
+        const context: RenderContext = { options, assets, warnings, webUrl, diceRolls: post.diceRolls };
+        const html = options.format === ThreadExportFormat.HTML ? renderExportHtmlContent(content, context, fonts) : '';
+        const text = wantsText ? renderReadablePlainText(content, context) : '';
+        const projected = { content };
+        projectTextFonts(projected, textFontVersion);
+        projectTextColors(projected, textColorVersion);
         rendered.set(post.id, {
           post,
-          markdown: renderExportContent(exportMentionContent(post), {
-            options,
-            assets,
-            warnings,
-            webUrl,
-            diceRolls: post.diceRolls,
-          }),
+          html,
+          text,
+          markdown: wantsMarkdown ? renderExportContent(projected.content, context) : '',
         });
       }
     }
-    const markdown = buildMarkdown(thread, rendered, options, webUrl);
-    const text = renderExportPlainText(markdown);
-    const filenameStem = getExportFilenameStem(thread.title);
+    const markdown = wantsMarkdown ? redactExportInvites(buildMarkdown(thread, rendered, options, webUrl)) : '';
+    const text = wantsText ? buildReadableArchive(thread, rendered, options, webUrl, false) : '';
+    const html = options.format === ThreadExportFormat.HTML ? buildExportHtmlDocument(
+      thread.title || EXPORT_FILENAME_FALLBACK,
+      buildReadableArchive(thread, rendered, options, webUrl, true),
+      [...new Set([...fonts.values()].map((font) => font.css))].join('\n'),
+    ) : undefined;
+    const filenameStem = getExportFilenameStem(redactExportInvites(thread.title ?? ''));
     const stream = this.startArchive(
       markdown,
       text,
@@ -492,6 +361,7 @@ export class ThreadExportService {
       options.format,
       filenameStem,
       sources,
+      html,
     );
     return {
       stream,
@@ -510,7 +380,7 @@ export class ThreadExportService {
     const tokens = new Map<string, MarkdownImageToken>();
     const mediaByUrl = new Map<
       string,
-      { url: string; key: string; contentType: string | null; status: string }
+      ExportPost['mediaAttachments'][number]['media']
     >();
     for (const subthread of thread.subthreads) {
       for (const post of subthread.posts) {
@@ -530,8 +400,12 @@ export class ThreadExportService {
     let mediaBytes = 0;
     for (const [reference, token] of tokens) {
       const record = mediaByUrl.get(token.url);
-      if (!record || record.status !== 'COMPLETED') {
-        warnings.add(`图片未找到可打包的站内文件：${token.url}`);
+      if (!record || record.status !== 'COMPLETED' || record.deletionClaimedAt || record.purpose === 'RICH_CONTENT_AUDIO') {
+        warnings.add('部分图片没有可打包的有效站内文件，已保留文字占位。');
+        continue;
+      }
+      if (!['image/jpeg', 'image/png', 'image/gif', 'image/webp', 'image/avif'].includes(record.contentType?.split(';')[0] ?? '')) {
+        warnings.add('部分图片格式不适合安全离线展示，已保留文字占位。');
         continue;
       }
       let buffer: Buffer;
@@ -541,7 +415,7 @@ export class ThreadExportService {
         if (error instanceof RangeError && error.message === 'OBJECT_DOWNLOAD_LIMIT_EXCEEDED') {
           throw new BusinessException(ErrorCode.THREAD_EXPORT_MEDIA_LIMIT, '档案图片超过 64 MiB 上限，可不含图片重试', HttpStatus.PAYLOAD_TOO_LARGE);
         }
-        warnings.add(`图片下载失败，已保留文字占位：${token.url}`);
+        warnings.add('部分图片下载失败，已保留文字占位。');
         continue;
       }
       mediaBytes += buffer.length;
@@ -554,6 +428,26 @@ export class ThreadExportService {
         buffer,
       });
     }
+    if (options.format === ThreadExportFormat.HTML) {
+      let audioBytes = 0;
+      const urls = new Set(thread.subthreads.flatMap((subthread) => subthread.posts.flatMap((post) => extractMarkdownAudioLinks(post.content))));
+      for (const url of urls) {
+        const record = mediaByUrl.get(url);
+        if (!record || record.status !== 'COMPLETED' || record.deletionClaimedAt || record.purpose !== 'RICH_CONTENT_AUDIO' || record.contentType !== 'audio/mpeg' || !Number.isSafeInteger(record.durationMs) || (record.durationMs ?? 0) <= 0 || record.durationMs! > AUDIO_MAX_DURATION_MS) {
+          warnings.add('部分音频没有可打包的有效站内文件，仅保留链接文字。');
+          continue;
+        }
+        try {
+          const remaining = 32 * 1024 * 1024 - audioBytes;
+          if (!Number.isSafeInteger(record.size) || (record.size ?? 0) <= 0 || record.size! > remaining) throw new RangeError('AUDIO_EXPORT_BUDGET');
+          const buffer = await this.storage.download(record.key, this.storage.bucket, remaining);
+          if (buffer.length > remaining) throw new RangeError('AUDIO_EXPORT_BUDGET');
+          audioBytes += buffer.length;
+          assetIndex++;
+          assets.set(`audio:${url}`, { path: `media/${String(assetIndex).padStart(3, '0')}-audio.mp3`, buffer });
+        } catch { warnings.add('部分音频下载失败或超过独立 32 MiB 预算，仅保留链接文字。'); }
+      }
+    }
     return assets;
   }
 
@@ -565,6 +459,7 @@ export class ThreadExportService {
     format: ThreadExportFormat,
     filenameStem: string,
     sources?: string,
+    html?: string,
   ) {
     const archive = (archiver as unknown as (format: string) => Archiver)('zip');
     const stream = new PassThrough();
@@ -572,6 +467,8 @@ export class ThreadExportService {
     stream.once('close', () => archive.abort());
     archive.pipe(stream);
     void (async () => {
+      if (format === ThreadExportFormat.HTML && html !== undefined)
+        archive.append(Buffer.from(html, 'utf8'), { name: `${filenameStem}.html` });
       if (format === ThreadExportFormat.MARKDOWN || format === ThreadExportFormat.BOTH)
         archive.append(Buffer.from(markdown, 'utf8'), { name: `${filenameStem}.md` });
       if (format === ThreadExportFormat.TXT || format === ThreadExportFormat.BOTH)
@@ -608,7 +505,8 @@ function exportMentionContent(post: ExportPost): string {
   let content = post.content;
   for (const entry of mapped.mentionIdentities ?? []) {
     const source = `[@${entry.label}](${entry.sourceHref ?? `/users/${entry.userId}`})`;
-    content = replaceVisible(content, new RegExp(source.replace(/[.*+?^${}()|[\]\\]/g, '\\$&'), 'g'), () => `[@${entry.displayName}](/users/${entry.userId})`);
+    const label = entry.displayName.replace(/[\\`*_[\]<>]/gu, '\\$&');
+    content = replaceVisible(content, new RegExp(source.replace(/[.*+?^${}()|[\]\\]/g, '\\$&'), 'g'), () => `[@${label}](/users/${entry.userId})`);
   }
   return content;
 }
