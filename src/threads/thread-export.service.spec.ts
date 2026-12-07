@@ -10,7 +10,8 @@ import {
   type ThreadExportDiceRoll,
   type ThreadExportOptions,
 } from './thread-export.service';
-import { ThreadExportFormat } from './dto/thread-export.dto';
+import { ThreadExportDto, ThreadExportFormat } from './dto/thread-export.dto';
+import { ErrorCode } from '../common/exceptions/error-codes';
 
 const options: ThreadExportOptions = {
   format: ThreadExportFormat.BOTH,
@@ -192,6 +193,10 @@ describe('renderExportContent', () => {
 });
 
 describe('ThreadExportService 资源边界', () => {
+  it('保留省略格式的 BOTH 默认，HTML 为独立枚举', () => {
+    expect(new ThreadExportDto().format).toBe(ThreadExportFormat.BOTH);
+    expect(ThreadExportFormat.HTML).toBe('HTML');
+  });
   const thread = {
     id: 'thread-1', title: '档案', createdAt: new Date(), publishedAt: null,
     owner: { username: '作者' }, categoryDefinition: null, topicTags: [], subthreads: [],
@@ -243,7 +248,7 @@ describe('ThreadExportService 资源边界', () => {
     }] });
     stickers.extract.mockReturnValue([{ url: media.url, stickerAssetId: null }]);
     storage.download.mockRejectedValue(new RangeError('OBJECT_DOWNLOAD_LIMIT_EXCEEDED'));
-    await expect(service.createArchive('thread-1', 'owner', options)).rejects.toMatchObject({ status: 413 });
+    await expect(service.createArchive('thread-1', 'owner', options)).rejects.toMatchObject({ status: 413, errorCode: ErrorCode.THREAD_EXPORT_MEDIA_LIMIT });
     expect(storage.download).toHaveBeenCalledWith('image', 'archive', 64 * 1024 * 1024);
   });
 });

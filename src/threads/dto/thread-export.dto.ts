@@ -2,6 +2,7 @@ import { ApiPropertyOptional } from '@nestjs/swagger';
 import { IsBoolean, IsEnum, IsOptional } from 'class-validator';
 
 export enum ThreadExportFormat {
+  HTML = 'HTML',
   TXT = 'TXT',
   MARKDOWN = 'MARKDOWN',
   BOTH = 'BOTH',
@@ -12,7 +13,7 @@ export class ThreadExportDto {
   @ApiPropertyOptional({
     enum: ThreadExportFormat,
     default: ThreadExportFormat.BOTH,
-    description: '导出格式：TXT、Markdown 或两者',
+    description: 'ZIP 内正文格式：HTML、TXT、MARKDOWN；BOTH 仅指 Markdown + TXT。省略保持 BOTH，新客户端显式选择 HTML',
   })
   @IsOptional()
   @IsEnum(ThreadExportFormat)

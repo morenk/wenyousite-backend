@@ -1,7 +1,7 @@
 import { projectTextColors, projectTextFonts, stripTextStyles } from '../common/text-colors';
 import { IdentityProjectionService } from '../thread-identities/identity-projection.service';
 import { visiblePostWhere, visibleThreadOwnerWhere, unblockedUserSql } from '../access/block-visibility.where';
-import { Injectable, HttpException, HttpStatus, PayloadTooLargeException } from '@nestjs/common';
+import { Injectable, HttpException, HttpStatus, PayloadTooLargeException, ServiceUnavailableException } from '@nestjs/common';
 import { ConfigService } from '@nestjs/config';
 import { Prisma } from '@prisma/client';
 import archiver, { type Archiver } from 'archiver';
@@ -22,7 +22,7 @@ import {
 } from '../common/internal-reference';
 import { DEACTIVATED_USER_NAME } from '../common/user-summary';
 import { ErrorCode } from '../common/exceptions/error-codes';
-import { notFound } from '../common/exceptions/business.exception';
+import { BusinessException, notFound } from '../common/exceptions/business.exception';
 import { ThreadExportFormat, type ThreadExportDto } from './dto/thread-export.dto';
 import { authorSelect, notDeleted } from '../common/prisma-helpers';
 import { threadCategoryInfoSelect } from '../taxonomy/thread-category-info';
@@ -416,6 +416,7 @@ export class ThreadExportService {
   async createArchive(threadId: string, userId: string, input: ThreadExportDto, markdownContractVersion?: number, textColorVersion?: number, textFontVersion?: number) {
     await this.threadAccess.assertAccessible(threadId, userId);
     await this.threadAccess.assertCanManage(threadId, userId);
+    if (input.format === ThreadExportFormat.HTML) throw new ServiceUnavailableException('HTML 导出实现尚未启用');
     if (this.exporting) throw new HttpException('已有档案正在导出，请稍后再试', HttpStatus.TOO_MANY_REQUESTS);
     this.exporting = true;
     try {
@@ -538,14 +539,14 @@ export class ThreadExportService {
         buffer = await this.storage.download(record.key, this.storage.bucket, EXPORT_MEDIA_BYTES - mediaBytes);
       } catch (error) {
         if (error instanceof RangeError && error.message === 'OBJECT_DOWNLOAD_LIMIT_EXCEEDED') {
-          throw new PayloadTooLargeException('档案图片超过 64 MiB 上限，可关闭图片打包后重试');
+          throw new BusinessException(ErrorCode.THREAD_EXPORT_MEDIA_LIMIT, '档案图片超过 64 MiB 上限，可不含图片重试', HttpStatus.PAYLOAD_TOO_LARGE);
         }
         warnings.add(`图片下载失败，已保留文字占位：${token.url}`);
         continue;
       }
       mediaBytes += buffer.length;
       if (mediaBytes > EXPORT_MEDIA_BYTES) {
-        throw new PayloadTooLargeException('档案图片超过 64 MiB 上限，可关闭图片打包后重试');
+        throw new BusinessException(ErrorCode.THREAD_EXPORT_MEDIA_LIMIT, '档案图片超过 64 MiB 上限，可不含图片重试', HttpStatus.PAYLOAD_TOO_LARGE);
       }
       assetIndex++;
       assets.set(reference, {
