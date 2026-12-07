@@ -83,6 +83,7 @@
     "e2e:reap": "tsx scripts/e2e-reap.ts",
     "test:e2e:lifecycle": "tsx scripts/e2e-lifecycle.integration.ts",
     "test:integration:post-edited-time": "tsx scripts/e2e-runner.ts --suite=post-edited-time",
+    "test:integration:thread-export": "tsx scripts/e2e-runner.ts --suite=thread-export",
     "test:integration:gallery": "tsx scripts/e2e-runner.ts --suite=gallery",
     "test:integration:admin-session": "tsx scripts/e2e-runner.ts --suite=admin-session",
     "test:downloads": "tsc -p scripts/download-tests/tsconfig.json && node scripts/run-unprivileged-tests.cjs --require ts-node/register/transpile-only --test --test-concurrency=1 scripts/download-tests/*.test.ts",

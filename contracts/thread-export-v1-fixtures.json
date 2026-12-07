@@ -1,0 +1,20 @@
+{
+  "version": 1,
+  "apiContractVersion": "5.45.0-dev.20261207.1",
+  "entryLabel": "导出帖子",
+  "clientDefault": "HTML",
+  "serverDefault": "BOTH",
+  "contentType": "application/zip",
+  "formats": [
+    { "format": "HTML", "extensions": ["html"], "selectable": true },
+    { "format": "TXT", "extensions": ["txt"], "selectable": true },
+    { "format": "MARKDOWN", "extensions": ["md"], "selectable": true },
+    { "format": "BOTH", "extensions": ["md", "txt"], "selectable": false }
+  ],
+  "retryCases": [
+    { "status": 413, "code": 41301, "retryWithoutMedia": true },
+    { "status": 413, "code": 413, "retryWithoutMedia": false },
+    { "status": 413, "code": 40000, "retryWithoutMedia": false },
+    { "status": 429, "code": 42900, "retryWithoutMedia": false }
+  ]
+}

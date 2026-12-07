@@ -1,6 +1,6 @@
 {
   "fixtureVersion": 1,
-  "apiContractVersion": "5.44.0-dev.20261024.3",
+  "apiContractVersion": "5.45.0-dev.20261207.1",
   "authorizationRuleVersion": "admin-font-upload-v1",
   "parametersVersion": 2,
   "pageSize": 20,

@@ -226,6 +226,8 @@ export const ErrorCode = {
   TEXT_FONT_LIST_CHANGED: 40931,
   /** 字体版本已撤回，禁止下载与呈现 */
   TEXT_FONT_WITHDRAWN: 41001,
+  /** 仅图片预算超限允许不含图片重试，正文与条数超限不可复用此码 */
+  THREAD_EXPORT_MEDIA_LIMIT: 41301,
   /** 动态字体服务或隔离处理依赖未就绪 */
   TEXT_FONT_UNAVAILABLE: 50301,
 
