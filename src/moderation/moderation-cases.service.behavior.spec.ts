@@ -19,7 +19,7 @@ describe('ModerationCasesService behavior', () => {
   const prisma = {
     $transaction: jest.fn(),
     $queryRaw: jest.fn(),
-    moderationCase: { findMany: jest.fn(), findUnique: jest.fn(), update: jest.fn() },
+    moderationCase: { updateMany: jest.fn(), findMany: jest.fn(), findUnique: jest.fn() },
     moderationDecision: {
       findMany: jest.fn(),
       findUnique: jest.fn(),
@@ -27,11 +27,11 @@ describe('ModerationCasesService behavior', () => {
       update: jest.fn(),
     },
     moderationAppeal: {
+      updateMany: jest.fn(),
       findMany: jest.fn(),
       findUnique: jest.fn(),
       findUniqueOrThrow: jest.fn(),
       create: jest.fn(),
-      update: jest.fn(),
     },
     report: { updateMany: jest.fn() },
     userSanction: { update: jest.fn() },
@@ -64,10 +64,10 @@ describe('ModerationCasesService behavior', () => {
       return (input as (tx: typeof prisma) => Promise<unknown>)(prisma);
     });
     prisma.report.updateMany.mockResolvedValue({ count: 1 });
-    prisma.moderationCase.update.mockResolvedValue({});
+    prisma.moderationCase.updateMany.mockResolvedValue({ count: 1 });
+    prisma.moderationAppeal.updateMany.mockResolvedValue({ count: 1 });
     prisma.moderationDecision.create.mockResolvedValue({ id: 'decision-1' });
     prisma.moderationDecision.update.mockResolvedValue({});
-    prisma.moderationAppeal.update.mockResolvedValue({});
     prisma.moderationAppeal.findUniqueOrThrow.mockResolvedValue({ id: 'appeal-1' });
     prisma.userSanction.update.mockResolvedValue({});
     audit.record.mockResolvedValue(undefined);
@@ -413,7 +413,7 @@ describe('ModerationCasesService behavior', () => {
     );
 
     expect(prisma.moderationDecision.update).not.toHaveBeenCalled();
-    expect(prisma.moderationAppeal.update).toHaveBeenCalledWith(
+    expect(prisma.moderationAppeal.updateMany).toHaveBeenCalledWith(
       expect.objectContaining({
         data: expect.objectContaining({
           status: ModerationAppealStatus.UPHELD,
@@ -567,5 +567,51 @@ describe('ModerationCasesService behavior', () => {
     await expect(
       service.resolveAppeal('appeal-1', actor, { outcome: 'OVERTURNED', note: '恢复' }, context),
     ).rejects.toMatchObject({ errorCode: ErrorCode.CONTENT_STATE_CONFLICT });
+  });
+
+  it('其他管理员已先结案时不重复执行处罚和结案审计', async () => {
+    prisma.moderationCase.findUnique.mockResolvedValue(openCase());
+    prisma.moderationCase.updateMany.mockResolvedValueOnce({ count: 0 });
+    await expect(
+      service.resolveCase(
+        'case-1',
+        actor,
+        {
+          outcome: 'RESOLVED',
+          action: ModerationDecisionAction.HIDE_CONTENT,
+          policyCode: ReportReasonCode.OTHER,
+          publicExplanation: '处理依据',
+        },
+        context,
+      ),
+    ).rejects.toMatchObject({ status: 409 });
+    expect(prisma.moderationDecision.create).not.toHaveBeenCalled();
+    expect(moderation.hideContentInTransaction).not.toHaveBeenCalled();
+    expect(audit.record).not.toHaveBeenCalled();
+  });
+
+  it('并发申诉处理不覆盖先提交的结果，也不重复撤销处罚', async () => {
+    prisma.moderationAppeal.findUnique.mockResolvedValue({
+      id: 'appeal-1',
+      status: 'PENDING',
+      decisionId: 'decision-1',
+      decision: {
+        active: true,
+        action: 'BAN_USER',
+        sanction: { id: 'sanction', userId: 'user', revokedAt: null },
+      },
+    });
+    prisma.moderationAppeal.updateMany.mockResolvedValueOnce({ count: 0 });
+    await expect(
+      service.resolveAppeal(
+        'appeal-1',
+        actor,
+        { outcome: 'OVERTURNED', note: '复核依据' },
+        context,
+      ),
+    ).rejects.toMatchObject({ status: 409 });
+    expect(prisma.userSanction.update).not.toHaveBeenCalled();
+    expect(prisma.moderationDecision.update).not.toHaveBeenCalled();
+    expect(audit.record).not.toHaveBeenCalled();
   });
 });

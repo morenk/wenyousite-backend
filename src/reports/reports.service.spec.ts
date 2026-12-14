@@ -17,10 +17,7 @@ describe('ReportsService', () => {
       updateMany: jest.fn(),
       findUniqueOrThrow: jest.fn(),
     },
-    moderationCase: {
-      findFirst: jest.fn(),
-      create: jest.fn(),
-    },
+    moderationCase: { updateMany: jest.fn(), findFirst: jest.fn(), create: jest.fn() },
     user: { findUnique: jest.fn() },
     thread: { findFirst: jest.fn(), findUnique: jest.fn() },
     post: { findFirst: jest.fn(), findUnique: jest.fn() },
@@ -40,6 +37,7 @@ describe('ReportsService', () => {
       callback(prisma),
     );
     audit.record.mockResolvedValue({});
+    prisma.moderationCase.updateMany.mockResolvedValue({ count: 1 });
     prisma.moderationCase.findFirst.mockResolvedValue({ id: 'case-1' });
     service = new ReportsService(
       prisma as unknown as PrismaService,
