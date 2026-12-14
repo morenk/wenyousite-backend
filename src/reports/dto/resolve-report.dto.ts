@@ -1,3 +1,4 @@
+import { Transform } from 'class-transformer';
 import { ApiProperty, ApiPropertyOptional } from '@nestjs/swagger';
 import { IsDateString, IsIn, IsOptional, IsString, MaxLength, MinLength } from 'class-validator';
 
@@ -15,6 +16,7 @@ export class ResolveReportDto {
   outcome!: 'RESOLVED' | 'DISMISSED';
 
   @ApiProperty({ minLength: 1, maxLength: 1000, description: '同时作为关联处罚的理由' })
+  @Transform(({ value }) => (typeof value === 'string' ? value.trim() : value))
   @IsString()
   @MinLength(1)
   @MaxLength(1000)
@@ -27,6 +29,6 @@ export class ResolveReportDto {
 
   @ApiPropertyOptional({ format: 'date-time', description: 'SUSPEND_USER 时必填' })
   @IsOptional()
-  @IsDateString()
+  @IsDateString({ strict: true })
   suspendUntil?: string;
 }

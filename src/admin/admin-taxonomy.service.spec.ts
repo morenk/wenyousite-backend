@@ -168,4 +168,14 @@ describe('AdminTaxonomyService', () => {
     );
     expect(tags.invalidateCache).toHaveBeenCalled();
   });
+
+  it('修改标签后失效包含旧标签名的主题列表、详情及标签目录', async () => {
+    const tag = { id: 'tag1', name: '旧名称', isActive: true, sortOrder: 1, color: null };
+    tx.topicTag.findUnique.mockResolvedValue(tag);
+    tx.topicTag.update.mockResolvedValue({ ...tag, name: '新名称' });
+    await service.updateTag({ id: 'admin' }, tag.id, { name: '新名称' }, {});
+    expect(tags.invalidateCache).toHaveBeenCalledTimes(1);
+    expect(cache.delByPattern).toHaveBeenCalledWith('cache:threads:list:*');
+    expect(cache.delByPattern).toHaveBeenCalledWith('cache:thread:*');
+  });
 });
