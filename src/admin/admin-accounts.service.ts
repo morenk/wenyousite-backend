@@ -1,3 +1,5 @@
+import { activeSanctionWhere } from '../access/account-status';
+import { lockSupervisor, revokeRoleSessions } from '../moderation/admin-role-transition';
 import { HttpStatus, Injectable } from '@nestjs/common';
 import { ConfigService } from '@nestjs/config';
 import { AdminInviteStatus, AuditAction, AuditTargetType, Prisma, UserRole } from '@prisma/client';
@@ -5,7 +7,7 @@ import { createHash, randomBytes } from 'node:crypto';
 import { lockInteractionUsers } from '../access/block-visibility.where';
 import { PrismaService } from '../prisma/prisma.service';
 import { EmailService } from '../email/email.service';
-import { BusinessException, forbidden, notFound } from '../common/exceptions/business.exception';
+import { BusinessException, notFound } from '../common/exceptions/business.exception';
 import { ErrorCode } from '../common/exceptions/error-codes';
 import { isUniqueConstraintViolation } from '../common/prisma-errors';
 import { AuditService } from '../moderation/audit.service';
@@ -29,20 +31,6 @@ export class AdminAccountsService {
 
   private hash(token: string): string {
     return createHash('sha256').update(token).digest('hex');
-  }
-
-  /** 请求经过守卫后席位可能已移交。锁定参与者并复核当前权限，再处理邀请及会话。 */
-  private async lockSupervisor(
-    tx: Prisma.TransactionClient,
-    actorId: string,
-    targets: string[] = [],
-  ) {
-    await lockInteractionUsers(tx, [actorId, ...targets]);
-    const current = await tx.user.findFirst({
-      where: { id: actorId, role: UserRole.SUPER_ADMIN, deletedAt: null },
-      select: { id: true },
-    });
-    if (!current) throw forbidden('管理员权限已变更，请重新登录', ErrorCode.ADMIN_REQUIRED);
   }
 
   async list() {
@@ -99,7 +87,7 @@ export class AdminAccountsService {
     inviteUrl.searchParams.set('token', rawToken);
     const invite = await this.prisma
       .$transaction(async (tx) => {
-        await this.lockSupervisor(tx, actor.id, [userId]);
+        await lockSupervisor(tx, actor.id, [userId]);
         const target = await tx.user.findUnique({
           where: { id: userId },
           select: { role: true, deletedAt: true },
@@ -221,7 +209,7 @@ export class AdminAccountsService {
 
   async cancel(actor: AdminActor, inviteId: string, reason: string, context: AdminRequestContext) {
     await this.prisma.$transaction(async (tx) => {
-      await this.lockSupervisor(tx, actor.id);
+      await lockSupervisor(tx, actor.id);
       const invite = await tx.adminInvite.findUnique({
         where: { id: inviteId },
         select: { status: true },
@@ -266,30 +254,29 @@ export class AdminAccountsService {
   private async requireAdmin(tx: Prisma.TransactionClient, id: string, transfer: boolean) {
     const target = await tx.user.findUnique({
       where: { id },
-      select: { role: true, deletedAt: true },
+      select: {
+        role: true,
+        deletedAt: true,
+        sanctions: { where: activeSanctionWhere(), take: 1, select: { id: true } },
+      },
     });
     if (!target || target.deletedAt) throw notFound(ErrorCode.USER_NOT_FOUND, '用户不存在');
+    if (transfer && target.sanctions?.length)
+      throw conflict(ErrorCode.CONFLICT, '接任账号当前不可用');
     if (target.role !== UserRole.ADMIN) {
       if (transfer) throw conflict(ErrorCode.CONFLICT, '接任人必须已经是普通管理员');
       throw conflict(ErrorCode.ADMIN_INVITE_CONFLICT, '目标不是普通管理员');
     }
   }
 
-  private async revokeSessions(tx: Prisma.TransactionClient, userIds: string[]) {
-    const where = { userId: { in: userIds }, revokedAt: null };
-    const data = { revokedAt: new Date() };
-    await tx.adminSession.updateMany({ where, data });
-    await tx.refreshToken.updateMany({ where, data });
-  }
-
   async revoke(actor: AdminActor, userId: string, reason: string, context: AdminRequestContext) {
     if (actor.id === userId)
       throw conflict(ErrorCode.CANNOT_MODERATE_ADMIN, '不能撤销自己的管理员身份');
     await this.prisma.$transaction(async (tx) => {
-      await this.lockSupervisor(tx, actor.id, [userId]);
+      await lockSupervisor(tx, actor.id, [userId]);
       await this.requireAdmin(tx, userId, false);
       await this.changeRole(tx, userId, UserRole.ADMIN, UserRole.USER);
-      await this.revokeSessions(tx, [userId]);
+      await revokeRoleSessions(tx, [userId]);
       await this.audit.record(
         {
           actorId: actor.id,
@@ -314,11 +301,11 @@ export class AdminAccountsService {
   ) {
     if (actor.id === targetId) throw conflict(ErrorCode.CONFLICT, '接任人不能是自己');
     await this.prisma.$transaction(async (tx) => {
-      await this.lockSupervisor(tx, actor.id, [targetId]);
+      await lockSupervisor(tx, actor.id, [targetId]);
       await this.requireAdmin(tx, targetId, true);
       await this.changeRole(tx, actor.id, UserRole.SUPER_ADMIN, UserRole.ADMIN);
       await this.changeRole(tx, targetId, UserRole.ADMIN, UserRole.SUPER_ADMIN);
-      await this.revokeSessions(tx, [actor.id, targetId]);
+      await revokeRoleSessions(tx, [actor.id, targetId]);
       await this.audit.record(
         {
           actorId: actor.id,

@@ -416,4 +416,16 @@ describe('AdminAccountsService', () => {
     expect(prisma.adminInvite.create).not.toHaveBeenCalled();
     expect(audit.record).not.toHaveBeenCalled();
   });
+
+  it('处于暂停或封禁中的管理员不能接任唯一席位', async () => {
+    prisma.user.findUnique.mockResolvedValue({
+      role: UserRole.ADMIN,
+      deletedAt: null,
+      sanctions: [{ id: 'sanction' }],
+    });
+    await expect(service.transferSuperAdmin(actor, 'admin', '交接', context)).rejects.toMatchObject(
+      { status: 409 },
+    );
+    expect(prisma.user.updateMany).not.toHaveBeenCalled();
+  });
 });

@@ -13,7 +13,14 @@ describe('ModerationService', () => {
   const prisma = {
     $queryRaw: jest.fn(),
     $transaction: jest.fn(),
-    user: { findUnique: jest.fn(), findMany: jest.fn(), update: jest.fn() },
+    adminSession: { updateMany: jest.fn() },
+    user: {
+      findFirst: jest.fn(),
+      updateMany: jest.fn(),
+      findUnique: jest.fn(),
+      findMany: jest.fn(),
+      update: jest.fn(),
+    },
     userSanction: {
       findFirst: jest.fn(),
       create: jest.fn(),
@@ -49,6 +56,7 @@ describe('ModerationService', () => {
       callback(prisma),
     );
     prisma.$queryRaw.mockResolvedValue([]);
+    prisma.user.findFirst.mockResolvedValue({ id: admin.id });
     prisma.refreshToken.updateMany.mockResolvedValue({ count: 2 });
     audit.record.mockResolvedValue({});
     for (const method of Object.values(redis)) method.mockResolvedValue(1);
@@ -264,5 +272,35 @@ describe('ModerationService', () => {
       service.updateRole(root, 'user-1', UserRole.ADMIN, '加入协管', {}),
     ).rejects.toMatchObject({ errorCode: ErrorCode.BAD_REQUEST });
     expect(prisma.user.update).not.toHaveBeenCalled();
+  });
+
+  it('等待用户锁时管理员失去权限，停止处罚和会话变更', async () => {
+    prisma.user.findFirst.mockResolvedValueOnce(null);
+    await expect(
+      service.sanctionUser(admin, 'user-1', { type: 'BAN', reason: '违规' }, {}),
+    ).rejects.toMatchObject({ errorCode: ErrorCode.ADMIN_REQUIRED });
+    expect(prisma.userSanction.create).not.toHaveBeenCalled();
+    expect(prisma.refreshToken.updateMany).not.toHaveBeenCalled();
+  });
+
+  it('兼容撤权入口也要在同一事务销毁站务会话和普通刷新凭证', async () => {
+    const root = { id: 'root', username: 'root', role: UserRole.SUPER_ADMIN } as const;
+    prisma.user.findFirst.mockResolvedValue({ id: root.id });
+    prisma.user.findUnique.mockResolvedValue({
+      id: admin.id,
+      role: UserRole.ADMIN,
+      deletedAt: null,
+    });
+    prisma.user.updateMany.mockResolvedValue({ count: 1 });
+    await service.updateRole(root, admin.id, 'USER', '移除权限', {});
+    expect(prisma.user.updateMany).toHaveBeenCalledWith({
+      where: { id: admin.id, role: 'ADMIN', deletedAt: null },
+      data: { role: 'USER' },
+    });
+    expect(prisma.adminSession.updateMany).toHaveBeenCalledWith({
+      where: { userId: { in: [admin.id] }, revokedAt: null },
+      data: { revokedAt: expect.any(Date) },
+    });
+    expect(prisma.refreshToken.updateMany).toHaveBeenCalled();
   });
 });
