@@ -36,6 +36,18 @@ describe('管理员站内通知契约', () => {
     expect(schemas.AdminSystemNotificationHistoryResponseDto.properties).toHaveProperty('source');
   });
 
+  it('即时请求使用开放对象，避免 Dart 将内联属性和任意键混合生成错误的 Builder', () => {
+    const { schemas } = JSON.parse(readFileSync('contracts/openapi.json', 'utf8')).components;
+    const payload = schemas.SendSystemNotificationDto.properties.payload;
+    expect(payload).toMatchObject({ type: 'object', additionalProperties: true });
+    expect(payload).not.toHaveProperty('properties');
+    expect(payload).not.toHaveProperty('allOf');
+    expect(payload.description).toContain('title');
+    expect(schemas.NotificationPayloadResponseDto.properties.title).toMatchObject({
+      type: 'string', nullable: true,
+    });
+  });
+
   it.each([
     { recipientIds: [] },
     { recipientIds: null },

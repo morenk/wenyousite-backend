@@ -156,3 +156,7 @@ Linux 退出期间可能先置位 PF_EXITING，进程仍暂时显示 R，且 env
 消费者命令非零退出或异常结束时，runner 在资源清理前提取 API 过滤器的白名单字段，写入新的 0600 `/tmp/wenyousite-e2e-consumer-failure-<runId>.json`。逐行扫描日志，最多保留 100 条结构化异常记录，优先保留 5xx，避免后续大量预期 4xx 挤掉故障。超过 64 KiB 的单行跳过；摘要记录遗漏数量。字段限于 HTTP 状态、受控路由分类、请求 ID、Prisma code、有限 SQLSTATE、固定 aggregate 阶段和耗时。不会复制消费者输出、原始 API/PG 日志、SQL、message、meta、Cookie 或正文；没有匹配记录时保存空列表，不猜测原因。SIGKILL 无法执行留存，仍按原 reaper 规则处理。
 
 历史调查、受控复现和交付证据见[聚合事务 500 排查](verification/aggregate-prisma-500.md)。
+
+## 站务通知与公示验证
+
+配置只读测试二进制后，运行 `pnpm test:integration:admin-notifications`。该套件也进入 `pnpm test:e2e:full`。隔离身份与本地邮箱路径核验成功后，使用随机管理员、普通用户和独立的主题帖执行 HTTP 登录、二次确认、受众校验、即时投递、定时取消及真实调度，验证未读、跳转、私密降级和公告并发更新。真实 API 与[消费样本](../scripts/fixtures/admin-delivery-consumer.json)逐字段比较，只替换当次标识与时间。诊断记录仅使用断言位置和差异字段，运行资源按 runner 所有权清单回收。

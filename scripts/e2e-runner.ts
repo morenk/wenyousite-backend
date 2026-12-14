@@ -50,6 +50,7 @@ const SUITES: Record<string, [string, string]> = {
   bookmarks: ['bookmark-folder-management.integration.ts', 'BOOKMARK_MANAGEMENT_TEST_ENV'],
   'thread-action-counts': ['thread-action-counts.integration.ts', 'THREAD_ACTION_COUNTS_TEST_ENV'],
   'bookmark-count': ['bookmark-visible-count.integration.ts', 'BOOKMARK_COUNT_TEST_ENV'],
+  'admin-notifications': ['admin-notifications.integration.ts', 'ADMIN_NOTIFICATIONS_TEST_ENV'],
   search: ['search-benchmark.ts', 'SEARCH_BENCHMARK_ENV'],
 };
 const API_SCRIPTS = ['api-e2e-test.ts', 'block-search.e2e.ts', 'main-post-policy.e2e.ts'];
@@ -74,7 +75,7 @@ export async function run(args = process.argv.slice(2)) {
   ensure(!dynamicFonts || !command.length || !options.some(o => o === '--full' || o === '--api' || o.startsWith('--suite=')), '消费者会话不能与会改变字体状态的后端验证套件混跑');
   const sourceRevision = execFileSync('git', ['rev-parse', 'HEAD'], { cwd: REPOSITORY, encoding: 'utf8' }).trim();
   const sourceDirty = !!execFileSync('git', ['status', '--porcelain'], { cwd: REPOSITORY, encoding: 'utf8' }).trim();
-  const adminFixtures = options.includes('--admin-fixtures') || dynamicFonts;
+  const adminFixtures = options.includes('--admin-fixtures') || dynamicFonts || options.includes('--suite=admin-notifications');
   ensure(!options.includes('--admin-fixtures') || command.length > 0 || dynamicFonts, '--admin-fixtures 必须配合本轮消费者命令');
   ensure(!options.includes('--mobile-release-fixtures') || options.includes('--admin-fixtures'), '--mobile-release-fixtures 需要 --admin-fixtures');
   ensure(!options.includes('--discussion-fixtures') || (command.length > 0 && !options.some(o => o === '--full' || o.startsWith('--suite='))), '--discussion-fixtures 仅配合独立消费者命令');
@@ -283,7 +284,7 @@ export async function run(args = process.argv.slice(2)) {
       }
       const suites = options.includes('--full') ? Object.keys(SUITES).filter((key) => key !== 'search')
         : options.filter((o) => o.startsWith('--suite=')).map((o) => o.slice(8));
-      const httpSuites = ['text-font-v2', 'thread-action-counts', 'text-font', 'text-color', 'audio', 'rp-profile', 'role-mentions', 'thread-identity', 'discussion-navigation', 'private-invite-reuse', 'gallery', 'profile-follow-counts', 'post-edited-time'];
+      const httpSuites = ['text-font-v2', 'thread-action-counts', 'text-font', 'text-color', 'audio', 'rp-profile', 'role-mentions', 'thread-identity', 'discussion-navigation', 'private-invite-reuse', 'gallery', 'profile-follow-counts', 'post-edited-time', 'admin-notifications'];
       for (const key of suites.filter(key => httpSuites.includes(key))) {
         const [script, flag] = SUITES[key];
         await runScript(script, { [flag]: 'test' });

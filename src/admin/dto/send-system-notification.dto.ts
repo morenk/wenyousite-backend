@@ -66,7 +66,6 @@ export class SendSystemNotificationDto {
   @ApiPropertyOptional({
     type: 'object',
     additionalProperties: true,
-    properties: { title: { type: 'string', nullable: true, minLength: 1, maxLength: 60 } },
     description: '兼容旧结构化数据。title 为可选的系统通知标题，1 至 60 个字符',
   })
   @IsOptional()

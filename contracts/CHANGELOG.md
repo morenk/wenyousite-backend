@@ -1,5 +1,10 @@
 # API 合同变更
 
+## 5.45.0-dev.20261215.2
+
+- 即时发送的 `payload` 使用开放对象并保留 `title` 字段说明，兼容已有自定义数据。避免 Dart 生成器把内联固定属性与开放对象组合成无法赋值的类型。服务端标题校验、用户响应的强类型标题与来源不变。
+- 新增[隔离站务消费样本](../scripts/fixtures/admin-delivery-consumer.json)，由真实 HTTP 投递与维护公告回归核对。用本版提交统一生成 Web、Flutter 客户端。
+
 ## 5.45.0-dev.20261215.1
 
 - 系统通知响应补充可选、可空的 `payload.title` 和 `payload.campaignId`。正文保留在 `content`，旧通知可无标题。导航仅使用服务端投影的 `target`。
