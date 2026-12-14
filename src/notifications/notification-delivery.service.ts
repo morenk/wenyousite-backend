@@ -52,7 +52,8 @@ export class NotificationDeliveryService {
     private readonly eligibility: NotificationEligibilityService,
   ) {}
 
-  async deliver(job: NotificationJob): Promise<void> {
+  /** 返回本次业务事件已实际入库的收件人数，包括已入库但尚未确认进度的重试。 */
+  async deliver(job: NotificationJob): Promise<number> {
     const {
       type,
       content,
@@ -76,7 +77,7 @@ export class NotificationDeliveryService {
       case 'tip':
       case 'level_up':
       case 'system':
-        await this.createNotifications(
+        return this.createNotifications(
           recipients,
           type,
           content,
@@ -89,7 +90,6 @@ export class NotificationDeliveryService {
           eventKey,
           campaignId,
         );
-        break;
       case 'like':
         await this.createOrUpdateLikeNotifications(
           recipients,
@@ -99,7 +99,7 @@ export class NotificationDeliveryService {
           payload,
           eventKey,
         );
-        break;
+        return recipients.length;
       default:
         throw new Error(`Unsupported notification type: ${String(type)}`);
     }
@@ -248,7 +248,7 @@ export class NotificationDeliveryService {
     eventKey?: string,
     campaignId?: string,
   ) {
-    if (userIds.length === 0) return;
+    if (userIds.length === 0) return 0;
     const startedAt = new Date();
 
     const data: Prisma.NotificationCreateManyInput[] = userIds.map((userId) => ({
@@ -284,7 +284,7 @@ export class NotificationDeliveryService {
         this.logger.warn(
           `All ${userIds.length} notifications of type '${type}' already exist (retry guard)`,
         );
-        if (!eventKey) return;
+        if (!eventKey) return 0;
       }
     }
 
@@ -318,6 +318,7 @@ export class NotificationDeliveryService {
     this.logger.log(
       `Created ${newData.length} notifications of type '${type}' (${existing.length} duplicates skipped)`,
     );
+    return stored.length;
   }
 
   private async enqueuePush(userId: string, notificationId: string, eventKey: string) {

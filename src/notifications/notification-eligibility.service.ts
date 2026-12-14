@@ -3,6 +3,7 @@ import { Injectable } from '@nestjs/common';
 import { ContentRemovalSource } from '@prisma/client';
 import { ThreadAccessService } from '../access/thread-access.service';
 import { PrismaService } from '../prisma/prisma.service';
+import { adminRecipients, isAdminNotification } from './admin-notification';
 import type { NotificationJob } from './notification.producer';
 
 /**
@@ -19,6 +20,11 @@ export class NotificationEligibilityService {
   async filterRecipients(job: NotificationJob): Promise<string[]> {
     let recipients = [...new Set(job.recipients)];
     if (recipients.length === 0) return [];
+    if (isAdminNotification(job)) {
+      const { where } = await adminRecipients(this.prisma, { id: { in: recipients } }, job.threadId);
+      const users = await this.prisma.user.findMany({ where, select: { id: true } });
+      return users.map(({ id }) => id);
+    }
     recipients = await this.visibleRecipients(recipients, [job.fromUserId]);
     if (!recipients.length) return [];
 

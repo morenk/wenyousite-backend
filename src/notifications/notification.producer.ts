@@ -38,8 +38,8 @@ export class NotificationProducer {
       campaignId?: string;
     },
   ) {
-    if (recipients.length === 0) return;
-    await this.delivery.deliver({
+    if (recipients.length === 0) return 0;
+    return this.delivery.deliver({
       type,
       recipients,
       content,

@@ -4,6 +4,7 @@ import { PrismaService } from '../prisma/prisma.service';
 
 const mockPrisma = {
   $queryRaw: jest.fn().mockResolvedValue([]),
+  thread: { findMany: jest.fn() },
   notification: {
     findMany: jest.fn(),
     create: jest.fn(),
@@ -23,6 +24,46 @@ describe('NotificationsService', () => {
     }).compile();
     service = module.get<NotificationsService>(NotificationsService);
     jest.clearAllMocks();
+  });
+
+  it('系统通知保留标题正文，兼容空标题或历史错误类型，按时间与 ID 稳定排序', async () => {
+    const base = { userId: 'u1', type: 'system', content: '正文', isRead: false };
+    mockPrisma.notification.findMany.mockResolvedValue([
+      { ...base, id: 'b', payload: { title: ' 维护安排 ', campaignId: 'campaign-1' } },
+      { ...base, id: 'a', payload: { title: 42, campaignId: [] } },
+    ]);
+    const { items } = await service.findAll('u1');
+    expect(items[0]).toMatchObject({
+      content: '正文', payload: { title: '维护安排', campaignId: 'campaign-1', schemaVersion: 1 },
+      target: { kind: 'none', state: 'NO_TARGET' }, isRead: false,
+    });
+    expect(items[1]).toMatchObject({ content: '正文', payload: { title: null, campaignId: null, schemaVersion: 1 } });
+    expect(mockPrisma.notification.findMany.mock.calls[0][0].orderBy).toEqual([{ createdAt: 'desc' }, { id: 'desc' }]);
+  });
+
+  it('人工跳转目标失效保留站务正文与标题，清空关联字段并落库已读', async () => {
+    const base = {
+      id: 'n1', userId: 'u1', type: 'system', eventKey: 'system:admin:uuid:u1',
+      content: '站务正文', isRead: false, threadId: 'thread1',
+      thread: { id: 'thread1', title: '目标标题', deletedAt: null },
+      payload: { title: '站务标题', threadId: 'thread1', threadTitle: '目标标题' },
+    };
+    mockPrisma.notification.findMany.mockResolvedValue([base]);
+    mockPrisma.thread.findMany.mockResolvedValueOnce([{ id: 'thread1' }]).mockResolvedValueOnce([]);
+    const active = await service.findAll('u1');
+    expect(active.items[0]).toMatchObject({
+      isRead: false, target: { kind: 'thread', state: 'ACTIVE', threadId: 'thread1' },
+    });
+    const hidden = await service.findAll('u1');
+    expect(hidden.items[0]).toMatchObject({
+      content: '站务正文', payload: { title: '站务标题' }, isRead: true, thread: null, threadId: null,
+      target: { kind: 'none', state: 'CONTENT_DELETED', threadId: null },
+    });
+    expect(hidden.items[0].payload).not.toHaveProperty('threadId');
+    expect(hidden.items[0].payload).not.toHaveProperty('threadTitle');
+    expect(mockPrisma.notification.updateMany).toHaveBeenCalledWith({
+      where: { id: { in: ['n1'] }, userId: 'u1', isRead: false }, data: { isRead: true },
+    });
   });
 
   it('findAll 应返回目标对象的删除状态 deletedAt，供前端识别已删除跳转对象', async () => {

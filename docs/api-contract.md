@@ -1,5 +1,9 @@
 # API 契约发布流程
 
+## 站务通知与维护公告
+
+`5.45.0-dev.20261215.1` 为用户端补齐系统通知标题与来源，计划及即时通知均可校验并关联公开主题。已发送的站务正文独立于目标可见性，跳转只读 `target`。后台受众、计划、历史和设置语义见[管理后台](modules/admin.md)，已读及失效规则见[通知](modules/notifications.md)。`GET /meta` 的可选 `maintenanceNotice` 只包含当前生效的公示字段。Web 与 Flutter 按已提交 OpenAPI 生成类型，缺失新字段时沿用原流程。
+
 Android 匿名下载 JSON、固定构建 GET/HEAD、范围请求和迁移见 [下载网关契约](app-download-gateway.md)。字段以已提交 OpenAPI 的 `AndroidDownloadInfoDto` 为准。`5.32.0-dev.20261003.1` 增加可选随机浏览器 Cookie、持久设备/IP 每日尝试次数和 `X-Download-Limit-Reason` 响应头；HEAD 仅预检，GET 与字节预算原子预占。无 Cookie 旧 APP 仍可直接 HEAD/GET，受 IP 总次数限制；info 的 release/status 不受当前访客次数影响。
 
 ## 事实源与优先级

@@ -28,8 +28,10 @@
 
 ## 核心业务规则
 
-- 通知列表按 createdAt DESC 排序，Cursor 分页（默认 20 条/页，最大 50）
+- 通知列表按 createdAt DESC、id DESC 排序，Cursor 分页（默认 20 条/页，最大 50）
 - 列表查询 include 关联关系：post（id/floorNumber/parentPostId/deletedAt）、thread（id/title/deletedAt）、fromUser（id/username/avatar/deletedAt），供前端拼接跳转 URL 并识别已删除的跳转对象。系统通知 fromUser 为 null
+- 人工系统通知的 `payload.title` 是可选标题，正文仍为完整 `content`。历史标题缺失、空白或类型异常时按无标题处理，`payload.campaignId` 仅表示来源。
+- 已投递的人工通知仅当 `target.kind=thread` 且 `target.state=ACTIVE` 时可跳转至 `target.threadId`。目标被隐藏、撤回、转私密或出现拉黑时保留站务标题和正文，清空跳转与关联摘要，按不可用目标处理。协作者变更等其他系统事件仍按内容权限过滤整条消息。
 - 删除目标的通知记录继续保留在历史列表中；`target.state` 固定为 `CONTENT_DELETED` 或 `USER_DEACTIVATED`，`kind=none` 且所有导航 ID 为 null。响应强制显示为已读，数据库也在内容隐藏事务、迁移或首次读取时收敛为已读，且不能再标回未读
 - `target.state=ACTIVE` 才能导航；真正没有业务目标的系统通知使用 `NO_TARGET`，仍可正常参与未读。PRIVATE 主题相关历史先按当前成员资格过滤，未获邀请者不会从通知数量、列表或内容字段获知主题存在
 - 支持按类型过滤（`?type=mention,reply` 逗号分隔多个），兼容旧类型 `new_floor` / `subthread_created`（自动映射为 `new_post`）

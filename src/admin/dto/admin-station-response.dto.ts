@@ -1,3 +1,4 @@
+import { NotificationAudienceDto } from './notification-campaign.dto';
 import { ApiProperty, ApiPropertyOptional } from '@nestjs/swagger';
 import {
   ModerationAppealStatus,
@@ -239,6 +240,33 @@ export class NotificationCampaignResponseDto {
 
   @ApiPropertyOptional({ enum: UserRole })
   audienceRole?: UserRole;
+
+  @ApiPropertyOptional()
+  createdById?: string;
+
+  @ApiPropertyOptional({ type: String, format: 'date-time' })
+  updatedAt?: Date;
+
+  @ApiPropertyOptional({ type: NotificationAudienceDto })
+  audience?: NotificationAudienceDto;
+
+  @ApiPropertyOptional({ type: String, enum: ['THREAD'], nullable: true })
+  destinationType?: 'THREAD' | null;
+
+  @ApiPropertyOptional({ type: String, nullable: true })
+  destinationId?: string | null;
+
+  @ApiPropertyOptional({ type: String, format: 'date-time', nullable: true })
+  startedAt?: Date | null;
+
+  @ApiPropertyOptional({ type: String, format: 'date-time', nullable: true })
+  sentAt?: Date | null;
+
+  @ApiPropertyOptional({ type: String, format: 'date-time', nullable: true })
+  canceledAt?: Date | null;
+
+  @ApiPropertyOptional({ type: String, nullable: true, description: '失败或自动重试提示，不含内部异常' })
+  failureMessage?: string | null;
 
   @ApiPropertyOptional({ type: 'object', additionalProperties: true })
   createdBy?: Record<string, unknown>;

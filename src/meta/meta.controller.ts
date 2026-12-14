@@ -1,3 +1,4 @@
+import { MaintenanceNoticeService } from './maintenance-notice.service';
 import { AudioRuntimeService } from '../media/audio-runtime.service';
 import { AudioUploadCapabilityDto } from '../media/dto/audio-media.dto';
 import { Controller, Get, Optional } from '@nestjs/common';
@@ -77,7 +78,24 @@ class MobileCompatibilityDto {
   ios!: MobilePlatformCompatibilityDto;
 }
 
+class MaintenanceNoticeResponseDto {
+  @ApiProperty({ maxLength: 60 })
+  title!: string;
+
+  @ApiProperty({ maxLength: 500 })
+  content!: string;
+
+  @ApiProperty({ type: String, format: 'date-time' })
+  startsAt!: Date;
+
+  @ApiProperty({ type: String, format: 'date-time' })
+  endsAt!: Date;
+}
+
 class ApiMetaResponseDto {
+  @ApiPropertyOptional({ type: MaintenanceNoticeResponseDto, description: '仅当前展示窗口内有效的维护公告' })
+  maintenanceNotice?: MaintenanceNoticeResponseDto;
+
   @ApiPropertyOptional({
     type: AudioUploadCapabilityDto,
     description: '仅明确启用且转码运行依赖就绪时返回；缺失时隐藏上传入口',
@@ -108,15 +126,21 @@ export class MetaController {
     private readonly config: ConfigService,
     private readonly audio?: AudioRuntimeService,
     @Optional() private readonly fonts?: FontReadinessService,
+    @Optional() private readonly notices?: MaintenanceNoticeService,
   ) {}
 
   @Get()
   @Public()
   @ApiOkResponse({ type: ApiMetaResponseDto })
   async getMeta(): Promise<ApiMetaResponseDto> {
-    const fontsSupported = (await this.fonts?.supported()) ?? false;
+    const [fonts, maintenanceNotice] = await Promise.all([
+      this.fonts?.supported(),
+      this.notices?.current(),
+    ]);
+    const fontsSupported = fonts ?? false;
     return {
       contractVersion: API_CONTRACT_VERSION,
+      ...(maintenanceNotice ? { maintenanceNotice } : {}),
       ...(this.audio?.capability() ? { audioUpload: this.audio.capability() } : {}),
       buildSha: this.config.get<string>('app.buildSha') ?? null,
       markdownContractVersion: ACTIVE_MARKDOWN_CONTRACT_VERSION,
