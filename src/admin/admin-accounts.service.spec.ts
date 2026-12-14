@@ -9,12 +9,18 @@ import { AdminAccountsService } from './admin-accounts.service';
 describe('AdminAccountsService', () => {
   const prisma = {
     $transaction: jest.fn(),
-    user: { findMany: jest.fn(), findUnique: jest.fn(), update: jest.fn() },
+    $queryRaw: jest.fn(),
+    user: {
+      findFirst: jest.fn(),
+      findMany: jest.fn(),
+      findUnique: jest.fn(),
+      updateMany: jest.fn(),
+    },
     adminInvite: {
       findMany: jest.fn(),
       findUnique: jest.fn(),
       create: jest.fn(),
-      update: jest.fn(),
+      updateMany: jest.fn(),
     },
     adminSession: { updateMany: jest.fn() },
     refreshToken: { updateMany: jest.fn() },
@@ -32,6 +38,10 @@ describe('AdminAccountsService', () => {
       if (Array.isArray(input)) return Promise.all(input);
       return (input as (tx: typeof prisma) => Promise<unknown>)(prisma);
     });
+    prisma.$queryRaw.mockResolvedValue([]);
+    prisma.user.findFirst.mockResolvedValue({ id: actor.id });
+    prisma.user.updateMany.mockResolvedValue({ count: 1 });
+    prisma.adminInvite.updateMany.mockResolvedValue({ count: 1 });
     config.get.mockImplementation(
       (key: string) =>
         ({
@@ -161,14 +171,12 @@ describe('AdminAccountsService', () => {
       expiresAt: new Date(Date.now() + 60_000),
       user: { role: UserRole.USER, deletedAt: null },
     });
-    prisma.user.update.mockResolvedValue({});
-    prisma.adminInvite.update.mockResolvedValue({});
 
     await expect(service.accept('raw-token', 'user-1')).resolves.toEqual({
       message: '邀请已接受，请从站务台重新登录',
     });
-    expect(prisma.user.update).toHaveBeenCalledWith({
-      where: { id: 'user-1' },
+    expect(prisma.user.updateMany).toHaveBeenCalledWith({
+      where: { id: 'user-1', role: UserRole.USER, deletedAt: null },
       data: { role: UserRole.ADMIN },
     });
     expect(prisma.refreshToken.updateMany).toHaveBeenCalledWith(
@@ -194,8 +202,8 @@ describe('AdminAccountsService', () => {
     await expect(service.accept('expired', 'user-1')).rejects.toMatchObject({
       errorCode: ErrorCode.ADMIN_INVITE_CONFLICT,
     });
-    expect(prisma.adminInvite.update).toHaveBeenCalledWith({
-      where: { id: 'invite-1' },
+    expect(prisma.adminInvite.updateMany).toHaveBeenCalledWith({
+      where: { id: 'invite-1', status: 'PENDING', expiresAt: { lte: expect.any(Date) } },
       data: { status: AdminInviteStatus.EXPIRED },
     });
   });
@@ -232,7 +240,6 @@ describe('AdminAccountsService', () => {
       id: 'invite-1',
       status: AdminInviteStatus.PENDING,
     });
-    prisma.adminInvite.update.mockResolvedValue({});
 
     await expect(service.cancel(actor, 'invite-1', '  重复邀请  ', context)).resolves.toEqual({
       message: '邀请已取消',
@@ -256,13 +263,12 @@ describe('AdminAccountsService', () => {
 
   it('撤销普通管理员时同时撤销站务与普通终端', async () => {
     prisma.user.findUnique.mockResolvedValue({ role: UserRole.ADMIN });
-    prisma.user.update.mockResolvedValue({});
 
     await expect(service.revoke(actor, 'admin-1', '  权限调整  ', context)).resolves.toEqual({
       message: '管理员身份已撤销',
     });
-    expect(prisma.user.update).toHaveBeenCalledWith({
-      where: { id: 'admin-1' },
+    expect(prisma.user.updateMany).toHaveBeenCalledWith({
+      where: { id: 'admin-1', role: UserRole.ADMIN, deletedAt: null },
       data: { role: UserRole.USER },
     });
     expect(prisma.adminSession.updateMany).toHaveBeenCalled();
@@ -289,17 +295,16 @@ describe('AdminAccountsService', () => {
 
   it('移交超级管理员时交换角色并撤销双方全部终端', async () => {
     prisma.user.findUnique.mockResolvedValue({ role: UserRole.ADMIN });
-    prisma.user.update.mockResolvedValue({});
 
     await expect(
       service.transferSuperAdmin(actor, 'admin-1', '  交接  ', context),
     ).resolves.toEqual({ message: '超级管理员已移交，双方需要重新登录站务台' });
-    expect(prisma.user.update).toHaveBeenNthCalledWith(1, {
-      where: { id: actor.id },
+    expect(prisma.user.updateMany).toHaveBeenNthCalledWith(1, {
+      where: { id: actor.id, role: UserRole.SUPER_ADMIN, deletedAt: null },
       data: { role: UserRole.ADMIN },
     });
-    expect(prisma.user.update).toHaveBeenNthCalledWith(2, {
-      where: { id: 'admin-1' },
+    expect(prisma.user.updateMany).toHaveBeenNthCalledWith(2, {
+      where: { id: 'admin-1', role: UserRole.ADMIN, deletedAt: null },
       data: { role: UserRole.SUPER_ADMIN },
     });
     expect(audit.record).toHaveBeenCalledWith(
@@ -326,5 +331,89 @@ describe('AdminAccountsService', () => {
     ).rejects.toMatchObject({
       errorCode: ErrorCode.CONFLICT,
     });
+  });
+
+  it('已过期标记应在事务提交后返回冲突，避免后续邀请被唯一键永久阻挡', async () => {
+    const committed = jest.fn();
+    prisma.$transaction.mockImplementationOnce(
+      async (work: (tx: typeof prisma) => Promise<unknown>) => {
+        const result = await work(prisma);
+        committed();
+        return result;
+      },
+    );
+    prisma.adminInvite.findUnique.mockResolvedValue({
+      id: 'expired',
+      userId: 'target',
+      status: 'PENDING',
+      expiresAt: new Date(0),
+      user: { role: 'USER', deletedAt: null },
+    });
+    await expect(service.accept('token', 'target')).rejects.toMatchObject({ status: 409 });
+    expect(committed).toHaveBeenCalledTimes(1);
+    expect(prisma.user.updateMany).not.toHaveBeenCalled();
+  });
+
+  it('邮件失败仅回收仍待处理的本次邀请并脱敏，不占用再次邀请名额', async () => {
+    prisma.user.findUnique.mockResolvedValue({ id: 'target', role: 'USER', deletedAt: null });
+    prisma.adminInvite.create.mockResolvedValue({
+      id: 'pending',
+      expiresAt: new Date(),
+      user: { email: 'mail@example.test' },
+    });
+    email.sendAdminInvite.mockRejectedValueOnce(new Error('mail internal'));
+    await expect(service.invite(actor, 'target', context)).rejects.toMatchObject({ status: 503 });
+    expect(prisma.adminInvite.updateMany).toHaveBeenCalledWith({
+      where: { id: 'pending', status: 'PENDING' },
+      data: { status: 'CANCELED', canceledAt: expect.any(Date) },
+    });
+    expect(audit.record).toHaveBeenLastCalledWith(
+      expect.objectContaining({
+        action: 'ADMIN_INVITE_CANCELED',
+        targetId: 'pending',
+      }),
+      prisma,
+    );
+  });
+
+  it('已并发取消的邀请不能再提升角色，已接受的邀请不能被取消请求覆盖', async () => {
+    prisma.adminInvite.findUnique.mockResolvedValue({
+      id: 'invite',
+      userId: 'target',
+      status: 'PENDING',
+      expiresAt: new Date(Date.now() + 100000),
+      user: { role: 'USER', deletedAt: null },
+    });
+    prisma.adminInvite.updateMany.mockResolvedValue({ count: 0 });
+    await expect(service.accept('token', 'target')).rejects.toMatchObject({ status: 409 });
+    await expect(service.cancel(actor, 'invite', '取消', context)).rejects.toMatchObject({
+      status: 409,
+    });
+    expect(prisma.user.updateMany).not.toHaveBeenCalled();
+    expect(audit.record).not.toHaveBeenCalled();
+  });
+
+  it('撤权或交接时角色已变化必须回滚，不注销无关会话', async () => {
+    prisma.user.findUnique.mockResolvedValue({ role: UserRole.ADMIN });
+    prisma.user.updateMany.mockResolvedValue({ count: 0 });
+    await expect(service.revoke(actor, 'target', '撤销', context)).rejects.toMatchObject({
+      status: 409,
+    });
+    await expect(
+      service.transferSuperAdmin(actor, 'target', '交接', context),
+    ).rejects.toMatchObject({ status: 409 });
+    expect(prisma.adminSession.updateMany).not.toHaveBeenCalled();
+    expect(audit.record).not.toHaveBeenCalled();
+  });
+
+  it('交接已提交后，旧超级管理员请求即使通过过守卫也不能再修改账号', async () => {
+    prisma.user.findFirst.mockResolvedValue(null);
+    await expect(service.invite(actor, 'user-1', context)).rejects.toMatchObject({ status: 403 });
+    await expect(service.revoke(actor, 'admin-1', '撤销', context)).rejects.toMatchObject({
+      status: 403,
+    });
+    expect(prisma.user.updateMany).not.toHaveBeenCalled();
+    expect(prisma.adminInvite.create).not.toHaveBeenCalled();
+    expect(audit.record).not.toHaveBeenCalled();
   });
 });

@@ -9,6 +9,7 @@ import { EventEmitter2 } from '@nestjs/event-emitter';
 import { AdminContentQueryService } from '../src/moderation/admin-content-query.service';
 import { AdminContentTaxonomyService } from '../src/moderation/admin-content-taxonomy.service';
 import { AdminModerationQueryService } from '../src/moderation/admin-moderation-query.service';
+import { verifyAdminAccountLifecycle } from './admin-account-lifecycle.integration';
 import { AdminDashboardService } from '../src/admin/admin-dashboard.service';
 import { ModerationService } from '../src/moderation/moderation.service';
 import { AdminPolicyService } from '../src/moderation/admin-policy.service';
@@ -465,6 +466,7 @@ async function main() {
     assert(result.current.newMoments >= 1 && result.current.newMomentComments >= 2);
     const points = await dashboard.timeseries({});
     assert(points.items.some((row) => row.newMoments >= 1 && row.newMomentComments >= 2));
+    await verifyAdminAccountLifecycle(prisma, audit);
     console.log(
       '管理后台集成通过：隔离迁移、四类可见性/父级/媒体、用户计数、游标、并发版本、审计回滚、停用分类标签、动态统计',
     );
