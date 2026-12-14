@@ -3,7 +3,7 @@ assertIsolatedEnvironment();
 
 import assert from 'node:assert/strict';
 import { isDeepStrictEqual } from 'node:util';
-import { randomBytes } from 'node:crypto';
+import { randomBytes, randomUUID } from 'node:crypto';
 import { lstatSync, readdirSync, readFileSync } from 'node:fs';
 import { dirname, join } from 'node:path';
 import { setTimeout as pause } from 'node:timers/promises';
@@ -113,6 +113,7 @@ async function verifyDelivery(
   ownerId: string,
   blockedId: string,
   deletedId: string,
+  administratorId: string,
 ) {
   const topic = await db.thread.create({
     data: {
@@ -195,6 +196,14 @@ async function verifyDelivery(
   const [first] = await list();
   assert.equal(first.payload.title, direct.payload.title);
   assert.equal(first.content, direct.content);
+  const [prefix, uuid, recipient, extra] = first.eventKey.split(':');
+  assert.equal(prefix, 'system');
+  assert.match(uuid, /^[a-f0-9-]{36}$/);
+  assert.equal(recipient, userId);
+  assert.equal(extra, undefined);
+  const stored = await db.notification.findUniqueOrThrow({ where: { id: first.id } });
+  assert.equal(stored.eventKey, first.eventKey);
+  assert(!stored.eventKey.includes(administratorId));
   assert.equal(first.target.threadId, threadId);
   assert.equal((await call('/threads/' + first.target.threadId, viewer)).data.id, threadId);
   assert.equal(await unread(), 1);
@@ -303,6 +312,17 @@ async function verifyDelivery(
   assert.equal(await unread(), 0);
   await call('/notifications/' + legacy.id, viewer, undefined, 200, 'DELETE');
   assert(!(await list()).some((item) => item.id === legacy.id));
+  const event = randomUUID();
+  const eventKey = 'system:' + administratorId + ':' + event + ':' + userId;
+  const historical = await db.notification.create({
+    data: { type: 'system', userId, eventKey, content: '旧版即时通知', isRead: true },
+  });
+  for (let i = 0; i < 2; i++) {
+    const receipt = (await list()).find((row) => row.id === historical.id);
+    assert.equal(receipt?.eventKey, 'system:' + event + ':' + userId);
+  }
+  const original = await db.notification.findUniqueOrThrow({ where: { id: historical.id } });
+  assert.equal(original.eventKey, eventKey);
 }
 
 async function main() {
@@ -342,7 +362,7 @@ async function main() {
     const session = await call('/auth/login', {}, { account: viewer.email, password });
     const headers = { authorization: 'Bearer ' + session.data.accessToken };
     await verifyNotice(admin);
-    await verifyDelivery(admin, headers, viewer.id, owner.id, blocked.id, deleted.id);
+    await verifyDelivery(admin, headers, viewer.id, owner.id, blocked.id, deleted.id, supervisor.id);
     console.log('站务通知真实预览、立即与定时投递、已读、目标失效、私密事件隔离及维护公示通过');
   } finally {
     // 全量套件共享本轮临时实例，释放本用例的唯一管理员席位。

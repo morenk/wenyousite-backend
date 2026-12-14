@@ -126,7 +126,8 @@ describe('AdminService', () => {
     expect(producer.notify).toHaveBeenCalledTimes(2);
     const firstOptions = producer.notify.mock.calls[0][3];
     const secondOptions = producer.notify.mock.calls[1][3];
-    expect(firstOptions.eventKey).toMatch(/^system:admin-1:/);
+    expect(firstOptions.eventKey).toMatch(/^system:[a-f0-9-]{36}$/);
+    expect(firstOptions.eventKey).not.toContain('admin-1');
     expect(secondOptions.eventKey).toBe(firstOptions.eventKey);
     expect(audit.record.mock.calls[0][0].metadata).not.toHaveProperty('content');
     expect(audit.record).toHaveBeenCalledWith(

@@ -1,4 +1,4 @@
-import { adminNotificationWhere, isAdminNotification } from './admin-notification';
+import { adminNotificationWhere, isAdminNotification, publicNotificationEventKey } from './admin-notification';
 import { accessibleThreadWhere, visibleUserWhere, visibleThreadOwnerWhere } from '../access/block-visibility.where';
 import { Injectable } from '@nestjs/common';
 import { ContentRemovalSource, NotificationType, Prisma } from '@prisma/client';
@@ -383,6 +383,7 @@ export class NotificationsService {
       return {
         ...notification,
         type: normalizedType,
+        eventKey: publicNotificationEventKey(notification),
         payload: normalizePayload(notification.payload, hiddenThread),
         thread: hiddenThread ? null : notification.thread,
         post: notification.post

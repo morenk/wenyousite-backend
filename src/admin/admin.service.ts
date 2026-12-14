@@ -84,7 +84,7 @@ export class AdminService {
     // 先统计总数用于审计
     const totalCount = await this.prisma.user.count({ where });
     if (totalCount === 0) return { recipientCount: 0 };
-    const eventKey = `system:${adminId}:${randomUUID()}`;
+    const eventKey = `system:${randomUUID()}`;
 
     // 分批获取用户 ID，并在每批权威通知完成落库后推进游标
     let cursor: string | undefined;

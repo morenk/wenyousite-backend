@@ -43,6 +43,7 @@
 - 新建楼中楼按原因分流：直接被回复者收到 `reply/action=reply`，payload 写入 `replyTargetUserId/replyTargetName`；其他管理者与有效订阅者收到 `new_post/action=new_reply`，兼容正文为“发送者 发布了楼中楼回复：预览”。历史通知不回填
 - 他人发表新主楼层时，主题楼主因内容归属收到 `reply/action=reply`，回复目标就是楼主；同一楼层对非作者协作者和实际订阅者仍使用 `new_post/action=new_post`。显式 mention 继续覆盖两类次级通知
 - `eventKey` 是同一业务事件的稳定幂等键，实际按 `userId + eventKey` 唯一；队列重试、编辑重试、关注/发布/点赞/系统通知重投不会重复插入
+- 用户侧把 `eventKey` 视作不透明标识。新即时站务事件键仅含类型、随机事件编号和收件人编号。旧版即时键仅在读取时剔除管理员编号，保留库内原件、重放幂等与推送任务键，操作人仍可通过后台审计追溯。
 - 协作者任命/撤销发送 `system` 通知，目标为主题且 `fromUserId` 是操作楼主。`action` 分别为 `thread_collaborator_added` / `thread_collaborator_removed`，payload 固定携带 `threadId/threadTitle/actorId/actorName/oldRole/newRole`；通知 eventKey 由真实角色转换的唯一事件 ID 派生，Outbox 重放只复用原通知
 - 同一篇帖子按 `mention → 直接 reply → 管理者/订阅 new_post` 优先级去重，每个用户最多一条；同一批通知写入使用 `skipDuplicates` 兜底并发重试
 - 新帖提及在 Outbox 重试时返回已持久化的完整 `PostMention` 快照并沿用 `mention:{postId}`，首次通知失败不会丢失或降级为回复/订阅通知

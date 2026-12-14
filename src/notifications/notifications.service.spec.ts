@@ -41,6 +41,33 @@ describe('NotificationsService', () => {
     expect(mockPrisma.notification.findMany.mock.calls[0][0].orderBy).toEqual([{ createdAt: 'desc' }, { id: 'desc' }]);
   });
 
+  it('仅脱敏旧版即时站务事件键，保持收件和重放标识稳定', async () => {
+    const userId = 'c000000000000000000000001';
+    const creator = 'c000000000000000000000002';
+    const uuid = '06be33a3-c3c6-4cf4-b785-5e8c398da9fd';
+    const current = 'system:' + uuid + ':' + userId;
+    const legacy = 'system:' + creator + ':' + uuid + ':' + userId;
+    const base = { userId, type: 'system', content: '正文', isRead: false };
+    const rows = [
+      { ...base, id: '1', eventKey: legacy },
+      { ...base, id: '2', eventKey: current },
+      { ...base, id: '3', eventKey: 'campaign:' + creator + ':' + userId },
+      { ...base, id: '4', fromUserId: creator, eventKey: legacy },
+      { ...base, id: '5', eventKey: 'thread-collaborator-role:' + creator + ':' + userId },
+      { ...base, id: '6', eventKey: 'system:other:' + uuid + ':' + userId },
+      { ...base, id: '7', eventKey: legacy.replace(uuid, 'event') },
+      { ...base, id: '8', eventKey: legacy.replace(userId, creator) },
+    ];
+    mockPrisma.notification.findMany.mockResolvedValue(rows);
+    const expected = [current, ...rows.slice(1).map((item) => item.eventKey)];
+    for (let attempt = 0; attempt < 2; attempt++) {
+      const { items } = await service.findAll(userId);
+      expect(items.map((item) => item.eventKey)).toEqual(expected);
+    }
+    expect(rows[0].eventKey).toBe(legacy);
+    expect(mockPrisma.notification.updateMany).not.toHaveBeenCalled();
+  });
+
   it('人工跳转目标失效保留站务正文与标题，清空关联字段并落库已读', async () => {
     const base = {
       id: 'n1', userId: 'u1', type: 'system', eventKey: 'system:admin:uuid:u1',
