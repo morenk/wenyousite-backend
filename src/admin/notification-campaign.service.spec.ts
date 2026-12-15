@@ -1,3 +1,7 @@
+import type { ThreadAccessService } from '../access/thread-access.service';
+import type { MobilePushProducer } from '../mobile-push/mobile-push.producer';
+import { NotificationDeliveryService } from '../notifications/notification-delivery.service';
+import { NotificationEligibilityService } from '../notifications/notification-eligibility.service';
 import { NotificationProducer } from '../notifications/notification.producer';
 import { PrismaService } from '../prisma/prisma.service';
 import { AuditService } from '../moderation/audit.service';
@@ -7,17 +11,21 @@ describe('NotificationCampaignService', () => {
   const campaigns = {
     findMany: jest.fn(),
     updateMany: jest.fn(),
+    update: jest.fn(),
     updateManyAndReturn: jest.fn(),
     findUnique: jest.fn(),
     create: jest.fn(),
   };
   const prisma = {
     systemNotificationCampaign: campaigns,
+    notification: { createManyAndReturn: jest.fn() },
+    $queryRaw: jest.fn(),
     user: { findMany: jest.fn(), count: jest.fn() },
     thread: { findFirst: jest.fn() },
     $transaction: jest.fn(),
   };
-  const notifications = { notify: jest.fn() };
+  const pushes = { enqueue: jest.fn() };
+  const stored = [{ id: 'notice', userId: 'user-501', eventKey: 'campaign:campaign-1:user-501' }];
   const audit = { record: jest.fn() };
   const actor = { id: 'admin', role: 'ADMIN' as const, username: 'admin' };
   const snapshot = {
@@ -28,6 +36,7 @@ describe('NotificationCampaignService', () => {
   };
   const campaign = {
     ...snapshot,
+    createdById: actor.id,
     dispatchAttempts: 2,
     audience: {},
     dispatchCursor: 'user-500',
@@ -42,7 +51,7 @@ describe('NotificationCampaignService', () => {
   beforeEach(() => {
     jest.resetAllMocks();
     campaigns.findMany.mockResolvedValue([snapshot]);
-    campaigns.updateManyAndReturn.mockResolvedValue([campaign]);
+    campaigns.updateManyAndReturn.mockImplementation(async () => [{ ...campaign }]);
     campaigns.updateMany.mockResolvedValue({ count: 1 });
     prisma.$transaction.mockImplementation((fn: (tx: typeof prisma) => unknown) => fn(prisma));
     prisma.user.findMany.mockResolvedValue([{ id: 'user-501' }, { id: 'user-502' }]);
@@ -51,10 +60,18 @@ describe('NotificationCampaignService', () => {
       title: '公开帖',
       ownerId: 'owner',
     });
-    notifications.notify.mockResolvedValue(1);
+    prisma.$queryRaw.mockResolvedValue([]);
+    prisma.notification.createManyAndReturn.mockResolvedValue(stored);
+    const db = prisma as unknown as PrismaService;
+    const eligibility = new NotificationEligibilityService(db, {} as ThreadAccessService);
+    const delivery = new NotificationDeliveryService(
+      db,
+      pushes as unknown as MobilePushProducer,
+      eligibility,
+    );
     service = new NotificationCampaignService(
       prisma as unknown as PrismaService,
-      notifications as unknown as NotificationProducer,
+      new NotificationProducer(delivery),
       audit as unknown as AuditService,
     );
     jest
@@ -96,34 +113,97 @@ describe('NotificationCampaignService', () => {
       deletedAt: null,
       userBlocks: { none: { blockedId: 'owner' } },
     });
-    expect(notifications.notify).toHaveBeenCalledWith(
-      'system',
-      ['user-501', 'user-502'],
-      '系统将进行维护',
-      {
-        eventKey: 'campaign:campaign-1',
+    expect(prisma.notification.createManyAndReturn).toHaveBeenCalledWith({
+      data: ['user-501', 'user-502'].map((userId) => ({
+        userId,
+        type: 'system',
+        content: campaign.content,
         threadId: 'thread-1',
-        campaignId: 'campaign-1',
-        payload: { title: '维护通知', campaignId: 'campaign-1' },
-      },
-    );
+        campaignId: campaign.id,
+        eventKey: 'campaign:campaign-1:' + userId,
+        payload: { title: campaign.title, campaignId: campaign.id },
+      })),
+      skipDuplicates: true,
+      select: { id: true, userId: true, eventKey: true },
+    });
+    const where = { ...lease, dispatchCursor: 'user-500' };
     expect(campaigns.updateMany).toHaveBeenNthCalledWith(1, {
-      where: lease,
+      where,
+      data: { lastAttemptAt: expect.any(Date) },
+    });
+    expect(campaigns.updateMany).toHaveBeenNthCalledWith(2, {
+      where,
       data: expect.objectContaining({
         dispatchCursor: 'user-502',
         recipientCount: { increment: 1 },
+        status: 'SENT',
+        sentAt: expect.any(Date),
+        failureMessage: null,
       }),
     });
+    expect(pushes.enqueue).toHaveBeenCalledTimes(1);
+    expect(pushes.enqueue).toHaveBeenCalledWith({
+      userId: 'user-501',
+      notificationId: 'notice',
+      kind: 'notification',
+      eventKey: 'notification:campaign:campaign-1:user-501',
+    });
+  });
+
+  it('进度更新丢失租约时回滚当前批次，提交失败也不能向设备排队', async () => {
+    campaigns.updateMany.mockResolvedValueOnce({ count: 1 }).mockResolvedValueOnce({ count: 0 });
+    await service.dispatchDueCampaigns();
+    expect(pushes.enqueue).not.toHaveBeenCalled();
     expect(campaigns.updateMany).toHaveBeenLastCalledWith({
       where: lease,
-      data: { status: 'SENT', sentAt: expect.any(Date), failureMessage: null },
+      data: { failureMessage: '投递失败，稍后自动重试' },
+    });
+    prisma.$transaction
+      .mockImplementationOnce((fn: (tx: typeof prisma) => unknown) => fn(prisma))
+      .mockImplementationOnce(async (fn: (tx: typeof prisma) => unknown) => {
+        await fn(prisma);
+        throw new Error('提交失败');
+      });
+    await service.dispatchDueCampaigns();
+    expect(pushes.enqueue).not.toHaveBeenCalled();
+  });
+
+  it('续租只接收未确认页上匹配收件人的原始活动事件，不重投旧消息', async () => {
+    prisma.$queryRaw.mockResolvedValue([{ userId: 'user-501' }]);
+    prisma.user.findMany.mockResolvedValue([]);
+    await service.dispatchDueCampaigns();
+    expect(prisma.$queryRaw).toHaveBeenCalledTimes(1);
+    expect(prisma.$queryRaw.mock.calls[0][0].values).toEqual([campaign.id, 'user-500', 500]);
+    expect(campaigns.update).toHaveBeenCalledWith({
+      where: { id: campaign.id },
+      data: { dispatchCursor: 'user-501', recipientCount: { increment: 1 } },
+    });
+    expect(prisma.user.findMany.mock.calls[0][0].where.id).toEqual({ gt: 'user-501' });
+    expect(prisma.notification.createManyAndReturn).not.toHaveBeenCalled();
+    expect(pushes.enqueue).not.toHaveBeenCalled();
+  });
+
+  it('新计划不查询旧收件箱，末批进度与发送终态一起提交', async () => {
+    campaigns.findMany.mockResolvedValue([
+      { ...snapshot, status: 'SCHEDULED', dispatchAttempts: 0 },
+    ]);
+    campaigns.updateManyAndReturn.mockResolvedValue([
+      { ...campaign, dispatchAttempts: 1, dispatchCursor: null },
+    ]);
+    await service.dispatchDueCampaigns();
+    expect(prisma.$queryRaw).not.toHaveBeenCalled();
+    expect(campaigns.updateMany).toHaveBeenLastCalledWith({
+      where: { id: campaign.id, status: 'SENDING', dispatchAttempts: 1, dispatchCursor: null },
+      data: expect.objectContaining({ status: 'SENT', recipientCount: { increment: 1 } }),
     });
   });
 
   it('临时投递失败保留 SENDING 和游标，等待超时重试且不泄露内部异常', async () => {
-    notifications.notify.mockRejectedValue(new Error('database private content'));
+    prisma.notification.createManyAndReturn.mockRejectedValue(
+      new Error('database private content'),
+    );
     await service.dispatchDueCampaigns();
-    expect(campaigns.updateMany).toHaveBeenCalledTimes(1);
+    expect(campaigns.updateMany).toHaveBeenCalledTimes(2);
     expect(campaigns.updateMany).toHaveBeenLastCalledWith({
       where: lease,
       data: { failureMessage: '投递失败，稍后自动重试' },
@@ -133,7 +213,7 @@ describe('NotificationCampaignService', () => {
   it('最后一次领取失败进入 FAILED，最后一次领取后进程中断也能回收', async () => {
     campaigns.findMany.mockResolvedValue([{ ...snapshot, dispatchAttempts: 9 }]);
     campaigns.updateManyAndReturn.mockResolvedValue([{ ...campaign, dispatchAttempts: 10 }]);
-    notifications.notify.mockRejectedValue(new Error('internal failure'));
+    prisma.notification.createManyAndReturn.mockRejectedValue(new Error('internal failure'));
     await service.dispatchDueCampaigns();
     expect(campaigns.updateMany).toHaveBeenLastCalledWith({
       where: { ...lease, dispatchAttempts: 10 },
@@ -142,11 +222,11 @@ describe('NotificationCampaignService', () => {
     const stale = { ...snapshot, dispatchAttempts: 10 };
     campaigns.findMany.mockResolvedValue([stale]);
     await service.dispatchDueCampaigns();
-    expect(campaigns.updateMany).toHaveBeenLastCalledWith({
+    expect(campaigns.updateManyAndReturn).toHaveBeenLastCalledWith({
       where: stale,
       data: { status: 'FAILED', failureMessage: '投递失败，请核对发送记录' },
     });
-    expect(notifications.notify).toHaveBeenCalledTimes(1);
+    expect(prisma.notification.createManyAndReturn).toHaveBeenCalledTimes(1);
   });
 
   it('已失效的目标及未识别的历史受众不能降级为广播', async () => {
@@ -164,7 +244,7 @@ describe('NotificationCampaignService', () => {
       where: lease,
       data: { status: 'FAILED', failureMessage: '接收范围无效' },
     });
-    expect(notifications.notify).not.toHaveBeenCalled();
+    expect(prisma.notification.createManyAndReturn).not.toHaveBeenCalled();
   });
 
   it('失去租约不能标记已完成，已取消的快照不能继续投递', async () => {
@@ -173,7 +253,8 @@ describe('NotificationCampaignService', () => {
     expect(campaigns.updateMany).toHaveBeenCalledTimes(1);
     campaigns.updateManyAndReturn.mockResolvedValue([]);
     await service.dispatchDueCampaigns();
-    expect(notifications.notify).toHaveBeenCalledTimes(1);
+    expect(prisma.notification.createManyAndReturn).not.toHaveBeenCalled();
+    expect(prisma.user.findMany).not.toHaveBeenCalled();
   });
 
   it('计划开始后并发取消返回冲突，不记录虚假取消审计', async () => {

@@ -7,6 +7,8 @@
   },
   "include": [
     "admin-csrf.test.ts",
+    "admin-console.integration.ts",
+    "admin-notifications.integration.ts",
     "dependency-parsers.test.ts",
     "webe2e-cleanup.ts",
     "cleanup-webe2e.ts",

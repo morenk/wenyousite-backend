@@ -10,6 +10,7 @@ import { AdminContentQueryService } from '../src/moderation/admin-content-query.
 import { AdminContentTaxonomyService } from '../src/moderation/admin-content-taxonomy.service';
 import { AdminModerationQueryService } from '../src/moderation/admin-moderation-query.service';
 import { verifyAdminAccountLifecycle } from './admin-account-lifecycle.integration';
+import { verifyCampaignRecovery } from './admin-campaign-recovery.integration';
 import { AdminDashboardService } from '../src/admin/admin-dashboard.service';
 import { ModerationCasesService } from '../src/moderation/moderation-cases.service';
 import { ModerationService } from '../src/moderation/moderation.service';
@@ -528,8 +529,9 @@ async function main() {
     assert.equal(handled.decision.active, handled.status === 'UPHELD');
     assert.equal(await client.auditLog.count({ where: { targetId: appeal.id } }), 1);
     await verifyAdminAccountLifecycle(prisma, audit);
+    await verifyCampaignRecovery(client, audit, admin.id);
     console.log(
-      '管理后台集成通过：隔离迁移、四类可见性/父级/媒体、用户计数、游标、并发版本、审计回滚、停用分类标签、动态统计、案件与申诉互斥、邀请和席位变更',
+      '管理后台集成通过：隔离迁移、四类可见性/父级/媒体、用户计数、游标、并发版本、审计回滚、停用分类标签、动态统计、案件与申诉互斥、邀请和席位变更、通知批次恢复',
     );
   } finally {
     await client.$disconnect();

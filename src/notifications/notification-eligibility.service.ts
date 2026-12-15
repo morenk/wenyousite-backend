@@ -1,9 +1,9 @@
 import { visibleUserWhere } from '../access/block-visibility.where';
 import { Injectable } from '@nestjs/common';
-import { ContentRemovalSource } from '@prisma/client';
+import { ContentRemovalSource, Prisma } from '@prisma/client';
 import { ThreadAccessService } from '../access/thread-access.service';
 import { PrismaService } from '../prisma/prisma.service';
-import { adminRecipients, isAdminNotification } from './admin-notification';
+import { adminRecipients, isAdminNotification, type CampaignBatch } from './admin-notification';
 import type { NotificationJob } from './notification.producer';
 
 /**
@@ -16,6 +16,17 @@ export class NotificationEligibilityService {
     private readonly prisma: PrismaService,
     private readonly threadAccess: ThreadAccessService,
   ) {}
+
+  /** 用当前批次事务重新检查角色、主题和屏蔽关系，选人后不再跨连接查询。 */
+  async campaignRecipients(tx: Prisma.TransactionClient, batch: CampaignBatch) {
+    const { where } = await adminRecipients(tx, batch.filters, batch.threadId, batch.createdById);
+    return tx.user.findMany({
+      where: { ...where, ...(batch.cursor ? { id: { gt: batch.cursor } } : {}) },
+      select: { id: true },
+      orderBy: { id: 'asc' },
+      take: batch.take,
+    });
+  }
 
   async filterRecipients(job: NotificationJob): Promise<string[]> {
     let recipients = [...new Set(job.recipients)];

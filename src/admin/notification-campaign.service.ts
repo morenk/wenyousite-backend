@@ -262,25 +262,7 @@ export class NotificationCampaignService {
     });
     for (const snapshot of due) {
       try {
-        // 取消、心跳或其他实例已先领取时，旧快照不能再覆盖当前状态。
-        if (snapshot.dispatchAttempts >= MAX_DISPATCH_ATTEMPTS) {
-          await this.prisma.systemNotificationCampaign.updateMany({
-            where: snapshot,
-            data: { status: NotificationCampaignStatus.FAILED, failureMessage: FAILURE_MESSAGE },
-          });
-          continue;
-        }
-        const started = new Date();
-        const [campaign] = await this.prisma.systemNotificationCampaign.updateManyAndReturn({
-          where: snapshot,
-          data: {
-            status: NotificationCampaignStatus.SENDING,
-            ...(snapshot.status === 'SCHEDULED' ? { startedAt: started } : {}),
-            lastAttemptAt: started,
-            dispatchAttempts: { increment: 1 },
-            failureMessage: null,
-          },
-        });
+        const campaign = await this.claim(snapshot);
         if (campaign) await this.dispatch(campaign);
       } catch {
         // 禁止记录 Prisma 原始异常，其中可能带有投递正文和收件人信息。
@@ -289,54 +271,104 @@ export class NotificationCampaignService {
     }
   }
 
+  private async claim(
+    snapshot: Pick<
+      SystemNotificationCampaign,
+      'id' | 'status' | 'dispatchAttempts' | 'lastAttemptAt'
+    >,
+  ) {
+    const exhausted = snapshot.dispatchAttempts >= MAX_DISPATCH_ATTEMPTS;
+    const take = async (tx: Prisma.TransactionClient) => {
+      // 包含旧心跳和领取次数，不能覆盖并发取消或其他实例刚续约的记录。
+      const now = new Date();
+      const [campaign] = await tx.systemNotificationCampaign.updateManyAndReturn({
+        where: snapshot,
+        data: exhausted
+          ? { status: 'FAILED', failureMessage: FAILURE_MESSAGE }
+          : {
+              status: 'SENDING',
+              ...(snapshot.status === 'SCHEDULED' ? { startedAt: now } : {}),
+              lastAttemptAt: now,
+              dispatchAttempts: { increment: 1 },
+              failureMessage: null,
+            },
+      });
+      if (!campaign) return;
+      if (snapshot.status === 'SENDING') {
+        // 旧执行器可能已写入一批，但未写回进度。只在续租时查当前活动游标之后的实存记录。
+        // 先在数据库中核对完整事件键，再限制页长，错误关联不能挤占有效的最后一行。
+        const confirmed = await tx.$queryRaw<Array<{ userId: string }>>(Prisma.sql`
+          SELECT n.user_id AS "userId"
+          FROM notifications n
+          WHERE n.campaign_id = ${campaign.id}
+            AND n.type = 'system'
+            AND n.from_user_id IS NULL AND n.post_id IS NULL
+            AND n.moment_id IS NULL AND n.moment_comment_id IS NULL
+            AND n.event_key = 'campaign:' || n.campaign_id || ':' || n.user_id
+            ${campaign.dispatchCursor ? Prisma.sql`AND n.user_id > ${campaign.dispatchCursor}` : Prisma.empty}
+          ORDER BY n.user_id ASC
+          LIMIT ${DISPATCH_BATCH_SIZE}
+        `);
+        const last = confirmed.at(-1)?.userId;
+        if (last) {
+          await tx.systemNotificationCampaign.update({
+            where: { id: campaign.id },
+            data: { dispatchCursor: last, recipientCount: { increment: confirmed.length } },
+          });
+          campaign.dispatchCursor = last;
+        }
+      }
+      if (!exhausted) return campaign;
+    };
+    return snapshot.status === 'SENDING' ? this.prisma.$transaction(take) : take(this.prisma);
+  }
+
   private async dispatch(campaign: SystemNotificationCampaign) {
     const { id, dispatchAttempts } = campaign;
     const lease = { id, dispatchAttempts, status: NotificationCampaignStatus.SENDING };
     try {
       const threadId = resolveDestination(campaign.destinationType, campaign.destinationId);
-      const { where } = await adminRecipients(
-        this.prisma,
-        audienceWhere(campaign.audience as NotificationAudienceDto),
-        threadId,
-        campaign.createdById,
-      );
+      const filters = audienceWhere(campaign.audience as NotificationAudienceDto);
       let cursor = campaign.dispatchCursor;
       while (true) {
-        const users = await this.prisma.user.findMany({
-          where: { ...where, ...(cursor ? { id: { gt: cursor } } : {}) },
-          select: { id: true },
-          orderBy: { id: 'asc' },
-          take: DISPATCH_BATCH_SIZE,
-        });
-        if (users.length === 0) break;
-        const delivered = await this.notifications.notify(
-          'system',
-          users.map(({ id: userId }) => userId),
-          campaign.content,
-          {
+        const page = await this.prisma.$transaction(async (tx) => {
+          const where = { ...lease, dispatchCursor: cursor };
+          // 同一行上的条件更新锁定当前批，过期执行器不能落库，也不能重放用户已删除的消息。
+          const held = await tx.systemNotificationCampaign.updateMany({
+            where,
+            data: { lastAttemptAt: new Date() },
+          });
+          if (held.count !== 1) return;
+          const batch = await this.notifications.stageCampaignBatch(tx, {
+            id,
+            title: campaign.title,
+            content: campaign.content,
+            createdById: campaign.createdById,
+            filters,
             threadId,
-            payload: { title: campaign.title, campaignId: campaign.id },
-            eventKey: `campaign:${campaign.id}`,
-            campaignId: campaign.id,
-          },
-        );
-        cursor = users.at(-1)!.id;
-        const progress = await this.prisma.systemNotificationCampaign.updateMany({
-          where: lease,
-          data: {
-            dispatchCursor: cursor,
-            recipientCount: { increment: delivered },
-            lastAttemptAt: new Date(),
-            failureMessage: null,
-          },
+            cursor,
+            take: DISPATCH_BATCH_SIZE,
+          });
+          const now = new Date();
+          const progress = await tx.systemNotificationCampaign.updateMany({
+            where,
+            data: {
+              dispatchCursor: batch.cursor,
+              recipientCount: { increment: batch.stored.length },
+              lastAttemptAt: now,
+              failureMessage: null,
+              ...(batch.finished ? { status: 'SENT', sentAt: now } : {}),
+            },
+          });
+          if (progress.count !== 1) throw new Error('站务通知投递进度已变更');
+          return batch;
         });
-        if (!progress.count) return;
-        if (users.length < DISPATCH_BATCH_SIZE) break;
+        if (!page) return;
+        // 提交后才提示设备。入队失败、进程退出均不回退站内收件记录和已确认游标。
+        await this.notifications.pushCommitted(page.stored);
+        if (page.finished) return;
+        cursor = page.cursor;
       }
-      await this.prisma.systemNotificationCampaign.updateMany({
-        where: lease,
-        data: { status: NotificationCampaignStatus.SENT, sentAt: new Date(), failureMessage: null },
-      });
     } catch (error) {
       const invalid = error instanceof BusinessException;
       const terminal = invalid || dispatchAttempts >= MAX_DISPATCH_ATTEMPTS;

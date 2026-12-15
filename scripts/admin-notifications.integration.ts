@@ -219,7 +219,7 @@ async function verifyDelivery(
   );
   const count = (await call(campaignPath + '/preview', admin, preview, 201)).data;
   assert.deepEqual(count.thread, estimated.thread);
-  assert(count.recipientCount >= 2);
+  assert(count.recipientCount > 500, '真实计划必须跨过 500 人分页边界');
   const upcoming = await schedule(Date.now() + 300000);
   await call(campaignPath + '/' + upcoming.id, admin, undefined, 200, 'DELETE');
   await call(campaignPath + '/' + upcoming.id, admin, undefined, 409, 'DELETE');
@@ -351,7 +351,16 @@ async function main() {
     });
   };
   const supervisor = await account('SUPER_ADMIN');
+  const batchSeed = randomBytes(6).toString('hex');
+  let batchUsers: Array<{ id: string }> = [];
   try {
+    batchUsers = await db.user.createManyAndReturn({
+      data: Array.from({ length: 500 }, (_, index) => {
+        const username = 'b' + batchSeed + index;
+        return { email: username + '@e2e.invalid', username, password: hash };
+      }),
+      select: { id: true },
+    });
     const [owner, viewer, blocked, deleted] = await Promise.all([
       account(),
       account(),
@@ -365,7 +374,13 @@ async function main() {
     await verifyDelivery(admin, headers, viewer.id, owner.id, blocked.id, deleted.id, supervisor.id);
     console.log('站务通知真实预览、立即与定时投递、已读、目标失效、私密事件隔离及维护公示通过');
   } finally {
-    // 全量套件共享本轮临时实例，释放本用例的唯一管理员席位。
+    // 全量套件共享本轮临时实例，仅回收本用例批量生成的账号并释放唯一管理员席位。
+    if (batchUsers.length) {
+      const removed = await db.user.deleteMany({
+        where: { id: { in: batchUsers.map((row) => row.id) } },
+      });
+      assert.equal(removed.count, batchUsers.length);
+    }
     await db.user.update({ where: { id: supervisor.id }, data: { role: 'USER' } });
   }
 }

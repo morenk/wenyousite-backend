@@ -7,7 +7,19 @@ import {
 import { CUID_REGEX } from '../common/decorators/is-cuid.decorator';
 import { notFound } from '../common/exceptions/business.exception';
 import { ErrorCode } from '../common/exceptions/error-codes';
-import type { PrismaService } from '../prisma/prisma.service';
+
+export type StoredNotification = Pick<Notification, 'id' | 'userId' | 'eventKey'>;
+
+export interface CampaignBatch {
+  id: string;
+  title: string;
+  content: string;
+  createdById: string;
+  threadId?: string;
+  filters: Prisma.UserWhereInput;
+  cursor: string | null;
+  take: number;
+}
 
 /** 来源以服务端写入的事件键为准。协作者角色变更也是 system，必须保留原来的内容可见性。 */
 export function adminNotificationWhere(source?: 'DIRECT'): Prisma.NotificationWhereInput {
@@ -61,7 +73,7 @@ export function publicNotificationEventKey(notification: Notification): string {
 
 /** 预估、发送与最终投递共用公开目标和双向可见性条件，避免先按全站人数宣称送达。 */
 export async function adminRecipients(
-  prisma: PrismaService,
+  prisma: Pick<Prisma.TransactionClient, 'thread'>,
   filters: Prisma.UserWhereInput,
   threadId?: string,
   actorId?: string,

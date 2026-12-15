@@ -2,6 +2,7 @@ import { Injectable, Logger } from '@nestjs/common';
 import { NotificationType, Prisma } from '@prisma/client';
 import { PrismaService } from '../prisma/prisma.service';
 import { MobilePushProducer } from '../mobile-push/mobile-push.producer';
+import type { CampaignBatch, StoredNotification } from './admin-notification';
 import type { NotificationJob } from './notification.producer';
 import { NotificationEligibilityService } from './notification-eligibility.service';
 
@@ -51,6 +52,42 @@ export class NotificationDeliveryService {
     private readonly pushes: MobilePushProducer,
     private readonly eligibility: NotificationEligibilityService,
   ) {}
+
+  async stageCampaignBatch(tx: Prisma.TransactionClient, batch: CampaignBatch) {
+    const users = await this.eligibility.campaignRecipients(tx, batch);
+    const stored = users.length
+      ? await tx.notification.createManyAndReturn({
+          data: users.map(({ id: userId }) => ({
+            type: NotificationType.system,
+            userId,
+            threadId: batch.threadId,
+            content: batch.content,
+            payload: { title: batch.title, campaignId: batch.id },
+            campaignId: batch.id,
+            eventKey: `campaign:${batch.id}:${userId}`,
+          })),
+          skipDuplicates: true,
+          select: { id: true, userId: true, eventKey: true },
+        })
+      : [];
+    return {
+      stored,
+      cursor: users.at(-1)?.id ?? batch.cursor,
+      finished: users.length < batch.take,
+    };
+  }
+
+  async pushCommitted(stored: StoredNotification[]) {
+    await Promise.all(
+      stored.map((notification) =>
+        this.enqueuePush(
+          notification.userId,
+          notification.id,
+          `notification:${notification.eventKey ?? notification.id}`,
+        ),
+      ),
+    );
+  }
 
   /** 返回本次业务事件已实际入库的收件人数，包括已入库但尚未确认进度的重试。 */
   async deliver(job: NotificationJob): Promise<number> {
@@ -306,15 +343,7 @@ export class NotificationDeliveryService {
           },
       select: { id: true, userId: true, eventKey: true },
     });
-    await Promise.all(
-      stored.map((notification) =>
-        this.enqueuePush(
-          notification.userId,
-          notification.id,
-          `notification:${notification.eventKey ?? notification.id}`,
-        ),
-      ),
-    );
+    await this.pushCommitted(stored);
     this.logger.log(
       `Created ${newData.length} notifications of type '${type}' (${existing.length} duplicates skipped)`,
     );
