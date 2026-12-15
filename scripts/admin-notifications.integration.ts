@@ -44,19 +44,27 @@ async function call(
   return { data: result.data, response };
 }
 
-async function adminLogin(email: string, password: string, mailbox: string) {
+async function adminLogin(email: string, password: string, mailbox: string, elevate: boolean) {
   const challenge = async (path: string, headers: Headers, body?: unknown) => {
     const before = new Set(readdirSync(mailbox));
-    const { data } = await call(path + '/challenge', headers, body, 200, 'POST');
+    const issued = await call(path + '/challenge', headers, body, 200, 'POST');
     const message = readdirSync(mailbox)
       .filter((name) => !before.has(name))
       .map((name) => JSON.parse(readFileSync(join(mailbox, name), 'utf8')))
       .find((mail) => mail.to === email);
     const code = String(message?.html).match(/>([0-9]{6})</)?.[1];
     assert(code, '本轮隔离验证码缺失');
-    return call(path + '/verify', headers, { challengeId: data.challengeId, code });
+    const verified = await call(path + '/verify', headers, {
+      challengeId: issued.data.challengeId,
+      code,
+    });
+    return { ...verified, issued: issued.response };
   };
-  const { response, data } = await challenge('/admin/auth', {}, { account: email, password });
+  const { response, data, issued } = await challenge(
+    '/admin/auth',
+    {},
+    { account: email, password },
+  );
   const headers = {
     cookie: response.headers
       .getSetCookie()
@@ -64,8 +72,80 @@ async function adminLogin(email: string, password: string, mailbox: string) {
       .join('; '),
     'x-csrf-token': data.csrfToken,
   };
-  await challenge('/admin/auth/step-up', headers);
-  return headers;
+  const stepUp = elevate ? await challenge('/admin/auth/step-up', headers) : undefined;
+  return { headers, issued, stepUp: stepUp?.issued };
+}
+
+function rateHeader(response: Response, name: string) {
+  const raw = response.headers.get(name);
+  assert.match(raw ?? '', /^(0|[1-9][0-9]*)$/);
+  return Number(raw);
+}
+
+function allowedWindow(response: Response, limit: number) {
+  assert.equal(rateHeader(response, 'X-RateLimit-Limit'), limit);
+  const remaining = rateHeader(response, 'X-RateLimit-Remaining');
+  const reset = rateHeader(response, 'X-RateLimit-Reset');
+  assert(remaining < limit);
+  assert(reset >= 1 && reset <= 60);
+  assert(!response.headers.has('Retry-After'));
+  return { remaining, reset };
+}
+
+function retrySeconds(response: Response, reset: number, startedAt: number) {
+  const retry = rateHeader(response, 'Retry-After');
+  // 定时从首次发出请求之前开始，向上取整后给出包含网络耗时的保守下界。
+  const elapsed = Math.ceil((performance.now() - startedAt) / 1000);
+  const minimum = Math.max(1, reset - elapsed);
+  if (retry < minimum || retry >= reset || reset > 60) {
+    console.error('限流响应秒数', retry, reset);
+  }
+  assert(retry >= minimum && retry < reset);
+  return retry;
+}
+
+/** 空表单由 DTO 拒绝，不尝试密码。这里是全量验证最后一组 HTTP 用例，沿用实际额度，不重置 Redis。 */
+async function verifyLoginWindow(
+  path: string,
+  limit: number,
+  success: Response,
+  startedAt: number,
+) {
+  const initial = allowedWindow(success, limit);
+  let reset = initial.reset;
+  for (let left = initial.remaining; left > 0; left--) {
+    const { response } = await call(path, {}, {}, 400);
+    const current = allowedWindow(response, limit);
+    assert.equal(current.remaining, left - 1);
+    assert(current.reset <= reset);
+    reset = current.reset;
+  }
+  const { response } = await call(path, {}, {}, 429);
+  assert(retrySeconds(response, initial.reset, startedAt) <= reset);
+}
+
+async function verifyRateHeaders(
+  startedAt: number,
+  login: Response,
+  first: Awaited<ReturnType<typeof adminLogin>>,
+  second: Awaited<ReturnType<typeof adminLogin>>,
+) {
+  assert(first.stepUp);
+  // 经过至少一秒，不能用固定 60 秒或毫秒倒计时冒充窗口的剩余秒数。
+  await pause(1100);
+  const { response } = await call(
+    '/admin/auth/step-up/challenge',
+    second.headers,
+    undefined,
+    429,
+    'POST',
+  );
+  retrySeconds(response, rateHeader(first.stepUp, 'X-RateLimit-Reset'), startedAt);
+  assert.equal(allowedWindow(first.stepUp, 1).remaining, 0);
+  const firstLogin = allowedWindow(first.issued, 10);
+  assert.equal(allowedWindow(second.issued, 10).remaining, firstLogin.remaining - 1);
+  await verifyLoginWindow('/admin/auth/challenge', 10, second.issued, startedAt);
+  await verifyLoginWindow('/auth/login', 20, login, startedAt);
 }
 
 async function verifyNotice(headers: Headers) {
@@ -265,8 +345,9 @@ async function verifyDelivery(
     target: { ...sample.target, threadId },
   };
   if (!isDeepStrictEqual(actual, expected)) {
-    const fields = [...new Set([...Object.keys(expected), ...Object.keys(actual)])]
-      .filter(key => !isDeepStrictEqual(expected[key], actual[key]));
+    const fields = [...new Set([...Object.keys(expected), ...Object.keys(actual)])].filter(
+      (key) => !isDeepStrictEqual(expected[key], actual[key]),
+    );
     console.error('消费样本差异字段', fields.join(','));
   }
   assert.deepEqual(actual, expected);
@@ -344,13 +425,14 @@ async function main() {
   assert.equal(process.env.PREVIEW_MAILBOX_DIR, mailboxPath);
   const password = 'Test!' + randomBytes(24).toString('hex');
   const hash = await argon2.hash(password);
-  const account = (role: 'USER' | 'SUPER_ADMIN' = 'USER', deletedAt?: Date) => {
+  const account = (role: 'USER' | 'ADMIN' | 'SUPER_ADMIN' = 'USER', deletedAt?: Date) => {
     const username = 'notice_' + randomBytes(6).toString('hex');
     return db.user.create({
       data: { email: username + '@e2e.invalid', username, role, password: hash, deletedAt },
     });
   };
   const supervisor = await account('SUPER_ADMIN');
+  const otherAdmin = await account('ADMIN');
   const batchSeed = randomBytes(6).toString('hex');
   let batchUsers: Array<{ id: string }> = [];
   try {
@@ -367,21 +449,36 @@ async function main() {
       account(),
       account('USER', new Date()),
     ]);
-    const admin = await adminLogin(supervisor.email, password, mailboxPath);
+    const startedAt = performance.now();
+    const first = await adminLogin(supervisor.email, password, mailboxPath, true);
+    const second = await adminLogin(otherAdmin.email, password, mailboxPath, false);
+    const admin = first.headers;
     const session = await call('/auth/login', {}, { account: viewer.email, password });
+    await verifyRateHeaders(startedAt, session.response, first, second);
     const headers = { authorization: 'Bearer ' + session.data.accessToken };
     await verifyNotice(admin);
-    await verifyDelivery(admin, headers, viewer.id, owner.id, blocked.id, deleted.id, supervisor.id);
+    await verifyDelivery(
+      admin,
+      headers,
+      viewer.id,
+      owner.id,
+      blocked.id,
+      deleted.id,
+      supervisor.id,
+    );
     console.log('站务通知真实预览、立即与定时投递、已读、目标失效、私密事件隔离及维护公示通过');
   } finally {
-    // 全量套件共享本轮临时实例，仅回收本用例批量生成的账号并释放唯一管理员席位。
+    // 全量套件共享本轮临时实例，回收本用例批量生成的账号并释放管理员席位。
     if (batchUsers.length) {
       const removed = await db.user.deleteMany({
         where: { id: { in: batchUsers.map((row) => row.id) } },
       });
       assert.equal(removed.count, batchUsers.length);
     }
-    await db.user.update({ where: { id: supervisor.id }, data: { role: 'USER' } });
+    await db.user.updateMany({
+      where: { id: { in: [supervisor.id, otherAdmin.id] } },
+      data: { role: 'USER' },
+    });
   }
 }
 

@@ -18,8 +18,8 @@ export class ThrottlerRedisStorage implements ThrottlerStorage {
   async increment(
     key: string,
     ttl: number,           // 窗口大小，毫秒
-    limit: number,         // 不限流时用作累加上限
-    blockDuration: number, // 锁定时间，秒
+    limit: number,         // 允许通过的次数，0 表示不阻止
+    blockDuration: number, // 毫秒。此实现只阻止到当前固定窗口结束
     throttlerName: string,
   ): Promise<ThrottlerStorageRecord> {
     const redisKey = `throttle:${throttlerName}:${key}`;
@@ -36,7 +36,8 @@ export class ThrottlerRedisStorage implements ThrottlerStorage {
 
     const result = await this.redis.eval(script, 1, redisKey, ttl) as [number, number];
     const totalHits = result[0];
-    const timeToExpire = Math.max(result[1], 0);
+    // Redis 的 PTTL 是毫秒，Nest 直接用这两个剩余时间写入 Reset 和 Retry-After（整秒）。
+    const timeToExpire = Math.ceil(Math.max(result[1], 0) / 1000);
 
     const isBlocked = limit > 0 && totalHits > limit;
     const timeToBlockExpire = isBlocked ? timeToExpire : 0;
