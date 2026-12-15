@@ -21,6 +21,17 @@ export interface CampaignBatch {
   take: number;
 }
 
+export interface DirectBatch {
+  recipientIds: string[];
+  content: string;
+  createdById: string;
+  threadId?: string;
+  payload?: Record<string, unknown>;
+  eventKey: string;
+}
+
+export type SystemBatch = CampaignBatch | DirectBatch;
+
 /** 来源以服务端写入的事件键为准。协作者角色变更也是 system，必须保留原来的内容可见性。 */
 export function adminNotificationWhere(source?: 'DIRECT'): Prisma.NotificationWhereInput {
   return {

@@ -3,7 +3,7 @@ import { Injectable } from '@nestjs/common';
 import { ContentRemovalSource, Prisma } from '@prisma/client';
 import { ThreadAccessService } from '../access/thread-access.service';
 import { PrismaService } from '../prisma/prisma.service';
-import { adminRecipients, isAdminNotification, type CampaignBatch } from './admin-notification';
+import { adminRecipients, isAdminNotification, type SystemBatch } from './admin-notification';
 import type { NotificationJob } from './notification.producer';
 
 /**
@@ -18,13 +18,21 @@ export class NotificationEligibilityService {
   ) {}
 
   /** 用当前批次事务重新检查角色、主题和屏蔽关系，选人后不再跨连接查询。 */
-  async campaignRecipients(tx: Prisma.TransactionClient, batch: CampaignBatch) {
-    const { where } = await adminRecipients(tx, batch.filters, batch.threadId, batch.createdById);
+  async adminBatchRecipients(tx: Prisma.TransactionClient, batch: SystemBatch) {
+    const { filters, cursor, take } =
+      'recipientIds' in batch
+        ? {
+            filters: { id: { in: batch.recipientIds } },
+            cursor: null,
+            take: batch.recipientIds.length,
+          }
+        : batch;
+    const { where } = await adminRecipients(tx, filters, batch.threadId, batch.createdById);
     return tx.user.findMany({
-      where: { ...where, ...(batch.cursor ? { id: { gt: batch.cursor } } : {}) },
+      where: { ...where, ...(cursor ? { id: { gt: cursor } } : {}) },
       select: { id: true },
       orderBy: { id: 'asc' },
-      take: batch.take,
+      take,
     });
   }
 

@@ -1,6 +1,6 @@
 import { Injectable } from '@nestjs/common';
 import { NotificationType, Prisma } from '@prisma/client';
-import type { CampaignBatch, StoredNotification } from './admin-notification';
+import type { SystemBatch, StoredNotification } from './admin-notification';
 import { NotificationDeliveryService } from './notification-delivery.service';
 
 export interface NotificationJob {
@@ -22,9 +22,9 @@ export interface NotificationJob {
 export class NotificationProducer {
   constructor(private readonly delivery: NotificationDeliveryService) {}
 
-  /** 仅落库。调用者负责将进度写入同一事务，成功提交后再排队。 */
-  stageCampaignBatch(tx: Prisma.TransactionClient, batch: CampaignBatch) {
-    return this.delivery.stageCampaignBatch(tx, batch);
+  /** 仅落库。调用者负责将进度或审计写入同一事务，成功提交后再排队。 */
+  stageSystemBatch(tx: Prisma.TransactionClient, batch: SystemBatch) {
+    return this.delivery.stageSystemBatch(tx, batch);
   }
 
   pushCommitted(stored: StoredNotification[]) {

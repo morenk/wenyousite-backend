@@ -2,7 +2,7 @@ import { Injectable, Logger } from '@nestjs/common';
 import { NotificationType, Prisma } from '@prisma/client';
 import { PrismaService } from '../prisma/prisma.service';
 import { MobilePushProducer } from '../mobile-push/mobile-push.producer';
-import type { CampaignBatch, StoredNotification } from './admin-notification';
+import type { SystemBatch, StoredNotification } from './admin-notification';
 import type { NotificationJob } from './notification.producer';
 import { NotificationEligibilityService } from './notification-eligibility.service';
 
@@ -53,8 +53,11 @@ export class NotificationDeliveryService {
     private readonly eligibility: NotificationEligibilityService,
   ) {}
 
-  async stageCampaignBatch(tx: Prisma.TransactionClient, batch: CampaignBatch) {
-    const users = await this.eligibility.campaignRecipients(tx, batch);
+  async stageSystemBatch(tx: Prisma.TransactionClient, batch: SystemBatch) {
+    const users = await this.eligibility.adminBatchRecipients(tx, batch);
+    const direct = 'recipientIds' in batch;
+    const eventKey = direct ? batch.eventKey : `campaign:${batch.id}`;
+    const payload = direct ? batch.payload : { title: batch.title, campaignId: batch.id };
     const stored = users.length
       ? await tx.notification.createManyAndReturn({
           data: users.map(({ id: userId }) => ({
@@ -62,9 +65,9 @@ export class NotificationDeliveryService {
             userId,
             threadId: batch.threadId,
             content: batch.content,
-            payload: { title: batch.title, campaignId: batch.id },
-            campaignId: batch.id,
-            eventKey: `campaign:${batch.id}:${userId}`,
+            payload: payload == null ? Prisma.JsonNull : (payload as Prisma.InputJsonValue),
+            campaignId: direct ? undefined : batch.id,
+            eventKey: `${eventKey}:${userId}`,
           })),
           skipDuplicates: true,
           select: { id: true, userId: true, eventKey: true },
@@ -72,8 +75,9 @@ export class NotificationDeliveryService {
       : [];
     return {
       stored,
-      cursor: users.at(-1)?.id ?? batch.cursor,
-      finished: users.length < batch.take,
+      estimatedCount: users.length,
+      cursor: users.at(-1)?.id ?? (direct ? null : batch.cursor),
+      finished: direct || users.length < batch.take,
     };
   }
 

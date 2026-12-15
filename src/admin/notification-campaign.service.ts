@@ -339,7 +339,7 @@ export class NotificationCampaignService {
             data: { lastAttemptAt: new Date() },
           });
           if (held.count !== 1) return;
-          const batch = await this.notifications.stageCampaignBatch(tx, {
+          const batch = await this.notifications.stageSystemBatch(tx, {
             id,
             title: campaign.title,
             content: campaign.content,

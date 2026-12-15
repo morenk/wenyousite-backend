@@ -7,7 +7,8 @@ import { ThreadAccessService } from '../src/access/thread-access.service';
 import { NotificationDeliveryService } from '../src/notifications/notification-delivery.service';
 import { NotificationEligibilityService } from '../src/notifications/notification-eligibility.service';
 import { NotificationProducer } from '../src/notifications/notification.producer';
-import type { AuditService } from '../src/moderation/audit.service';
+import { AdminService } from '../src/admin/admin.service';
+import { AuditService } from '../src/moderation/audit.service';
 import type { MobilePushProducer, MobilePushJob } from '../src/mobile-push/mobile-push.producer';
 import type { PrismaService } from '../src/prisma/prisma.service';
 
@@ -39,6 +40,7 @@ export async function verifyCampaignRecovery(
   assert.equal(users.length, 1501);
   const changedIds = users.slice(500, 503).map((row) => row.id);
   assert(changedIds.every((id) => id.startsWith('c' + seed)));
+  await verifyDirectAudit(db, actorId, changedIds);
   const data = {
     createdById: actorId,
     title: '分批投递验证',
@@ -180,5 +182,83 @@ export async function verifyCampaignRecovery(
     );
     assert.equal(enqueued.length, priorPushes + users.length - storedThrough);
     assert.equal(new Set(enqueued).size, enqueued.length);
+  }
+}
+
+/** 在同一个已核验的后台子库中注入审计故障。提交后由独立连接确认收件、审计与敏感上下文可见。 */
+async function verifyDirectAudit(db: PrismaClient, actorId: string, ids: string[]) {
+  const content = '站务审计' + randomBytes(8).toString('hex');
+  const dto = { content, recipientIds: [...ids, ids[0]] };
+  const ip = '127.0.0.1';
+  const totals = async () =>
+    Promise.all([
+      db.notification.count({ where: { type: 'system', content } }),
+      db.auditLog.count({ where: { actorId, action: 'SYSTEM_NOTIFICATION_SENT' } }),
+      db.auditSensitiveContext.count({
+        where: { audit: { actorId, action: 'SYSTEM_NOTIFICATION_SENT' } },
+      }),
+    ]);
+  const initial = await totals();
+  const committed = [initial[0] + ids.length, initial[1] + 1, initial[2] + 1];
+  const pushes: string[] = [];
+  const samples: number[][] = [];
+  const failures: number[][] = [];
+  const push = {
+    async enqueue(job: MobilePushJob) {
+      pushes.push(job.eventKey);
+      samples.push(await totals());
+      throw new Error('模拟提醒入队失败');
+    },
+  } as unknown as MobilePushProducer;
+  for (const point of ['auditLog', 'auditSensitiveContext', 'none']) {
+    const client = db.$extends({
+      query: {
+        auditLog: {
+          async create({ args, query }) {
+            if (point === 'auditLog') throw new Error('模拟审计主体写入失败');
+            return query(args);
+          },
+        },
+        auditSensitiveContext: {
+          async create({ args, query }) {
+            if (point === 'auditSensitiveContext') throw new Error('模拟审计上下文写入失败');
+            return query(args);
+          },
+        },
+      },
+    }) as unknown as PrismaService;
+    const delivery = new NotificationDeliveryService(
+      client,
+      push,
+      new NotificationEligibilityService(client, {} as ThreadAccessService),
+    );
+    const service = new AdminService(
+      client,
+      new NotificationProducer(delivery),
+      new AuditService(client),
+    );
+    if (point !== 'none') {
+      const before = await totals();
+      const beforePushes = pushes.length;
+      await assert.rejects(service.sendSystemNotification(dto, actorId, ip), /模拟审计/);
+      const after = await totals();
+      failures.push([...after.map((count, i) => count - before[i]), pushes.length - beforePushes]);
+      continue;
+    }
+    assert.deepEqual(failures, [
+      [0, 0, 0, 0],
+      [0, 0, 0, 0],
+    ]);
+    assert.deepEqual(await service.sendSystemNotification(dto, actorId, ip), {
+      recipientCount: ids.length,
+      estimatedCount: ids.length,
+    });
+    assert.deepEqual(await totals(), committed);
+    assert.equal(pushes.length, ids.length);
+    assert.equal(new Set(pushes).size, ids.length);
+    assert.deepEqual(
+      samples,
+      ids.map(() => committed),
+    );
   }
 }

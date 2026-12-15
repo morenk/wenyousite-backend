@@ -4,7 +4,11 @@ import { PrismaService } from '../prisma/prisma.service';
 import { NotificationProducer } from '../notifications/notification.producer';
 import { SendSystemNotificationDto } from './dto/send-system-notification.dto';
 import { AuditAction, AuditTargetType, Prisma } from '@prisma/client';
-import { adminNotificationWhere, adminRecipients } from '../notifications/admin-notification';
+import {
+  adminNotificationWhere,
+  adminRecipients,
+  type DirectBatch,
+} from '../notifications/admin-notification';
 import { BusinessException } from '../common/exceptions/business.exception';
 import { CUID_REGEX } from '../common/decorators/is-cuid.decorator';
 import { ErrorCode } from '../common/exceptions/error-codes';
@@ -22,13 +26,20 @@ export class AdminService {
     private audit: AuditService,
   ) {}
 
+  private uniqueRecipientIds(ids: string[]) {
+    if (!Array.isArray(ids) || ids.length === 0) {
+      throw new BusinessException(ErrorCode.BAD_REQUEST, '请指定收件人');
+    }
+    if (ids.length > 100) {
+      throw new BusinessException(ErrorCode.BAD_REQUEST, '收件人不能超过 100 人');
+    }
+    return [...new Set(ids)];
+  }
+
   /** 根据 DTO 构建接收者查询条件 */
   buildRecipientWhere(dto: SendSystemNotificationDto) {
     if (dto.recipientIds !== undefined) {
-      if (!Array.isArray(dto.recipientIds) || dto.recipientIds.length === 0) {
-        throw new BusinessException(ErrorCode.BAD_REQUEST, '请指定收件人');
-      }
-      return { id: { in: [...new Set(dto.recipientIds)] }, deletedAt: null };
+      return { id: { in: this.uniqueRecipientIds(dto.recipientIds) }, deletedAt: null };
     }
 
     const where: Prisma.UserWhereInput = { deletedAt: null };
@@ -67,6 +78,34 @@ export class AdminService {
     return { recipientCount: count, ...(thread ? { thread } : {}) };
   }
 
+  /** 指定收件人上限为 100。站内通知、审计主体和敏感上下文全部提交后才排队提醒设备。 */
+  private async sendDirect(batch: DirectBatch, ip?: string) {
+    const { stored, estimatedCount } = await this.prisma.$transaction(async (tx) => {
+      const staged = await this.notificationProducer.stageSystemBatch(tx, batch);
+      if (staged.estimatedCount) {
+        await this.audit.record(
+          {
+            actorId: batch.createdById,
+            action: AuditAction.SYSTEM_NOTIFICATION_SENT,
+            targetType: AuditTargetType.SYSTEM_NOTIFICATION,
+            metadata: {
+              estimatedCount: staged.estimatedCount,
+              recipientCount: staged.stored.length,
+              conditions: null,
+            },
+            ip,
+          },
+          tx,
+        );
+      }
+      return staged;
+    });
+    if (!estimatedCount) return { recipientCount: 0 };
+    await this.notificationProducer.pushCommitted(stored);
+    this.logger.log({ recipientCount: stored.length }, '站内通知投递完成');
+    return { recipientCount: stored.length, estimatedCount };
+  }
+
   /** 发送系统通知：手动指定 / 条件筛选 / 全站广播，写入审计日志 */
   async sendSystemNotification(dto: SendSystemNotificationDto, adminId: string, ip?: string) {
     const { content, threadId } = dto;
@@ -74,6 +113,19 @@ export class AdminService {
       typeof dto.payload?.title === 'string'
         ? { ...dto.payload, title: dto.payload.title.trim() }
         : dto.payload;
+    if (dto.recipientIds !== undefined) {
+      return this.sendDirect(
+        {
+          createdById: adminId,
+          recipientIds: this.uniqueRecipientIds(dto.recipientIds),
+          content,
+          threadId,
+          payload,
+          eventKey: `system:${randomUUID()}`,
+        },
+        ip,
+      );
+    }
     const { where } = await adminRecipients(
       this.prisma,
       this.buildRecipientWhere(dto),
@@ -125,7 +177,7 @@ export class AdminService {
       metadata: {
         estimatedCount: totalCount,
         recipientCount: sentCount,
-        conditions: dto.recipientIds ? null : (dto.conditions ?? null),
+        conditions: dto.conditions ?? null,
       },
       ip,
     });
