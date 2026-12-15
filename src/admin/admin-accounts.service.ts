@@ -1,11 +1,15 @@
+import { activeSanctionWhere } from '../access/account-status';
+import { lockSupervisor, revokeRoleSessions } from '../moderation/admin-role-transition';
 import { HttpStatus, Injectable } from '@nestjs/common';
 import { ConfigService } from '@nestjs/config';
-import { AdminInviteStatus, AuditAction, AuditTargetType, UserRole } from '@prisma/client';
+import { AdminInviteStatus, AuditAction, AuditTargetType, Prisma, UserRole } from '@prisma/client';
 import { createHash, randomBytes } from 'node:crypto';
+import { lockInteractionUsers } from '../access/block-visibility.where';
 import { PrismaService } from '../prisma/prisma.service';
 import { EmailService } from '../email/email.service';
 import { BusinessException, notFound } from '../common/exceptions/business.exception';
 import { ErrorCode } from '../common/exceptions/error-codes';
+import { isUniqueConstraintViolation } from '../common/prisma-errors';
 import { AuditService } from '../moderation/audit.service';
 import { AdminActor } from '../moderation/admin-policy.service';
 import { AdminRequestContext } from '../moderation/moderation.service';
@@ -30,6 +34,10 @@ export class AdminAccountsService {
   }
 
   async list() {
+    const now = new Date();
+    const cutoff = new Date(
+      now.getTime() - (this.config.get<number>('admin.idleMinutes') ?? 30) * 60000,
+    );
     const [accounts, invites] = await this.prisma.$transaction([
       this.prisma.user.findMany({
         where: { role: { in: [UserRole.ADMIN, UserRole.SUPER_ADMIN] }, deletedAt: null },
@@ -40,14 +48,22 @@ export class AdminAccountsService {
           role: true,
           createdAt: true,
           adminSessions: {
-            where: { revokedAt: null, expiresAt: { gt: new Date() } },
+            where: {
+              revokedAt: null,
+              expiresAt: { gt: now },
+              OR: [{ rememberDevice: true }, { lastActiveAt: { gte: cutoff } }],
+            },
             select: { id: true, lastActiveAt: true, expiresAt: true },
           },
         },
-        orderBy: [{ role: 'desc' }, { createdAt: 'asc' }],
+        orderBy: [{ role: 'desc' }, { createdAt: 'asc' }, { id: 'asc' }],
       }),
       this.prisma.adminInvite.findMany({
-        where: { status: AdminInviteStatus.PENDING },
+        where: {
+          status: AdminInviteStatus.PENDING,
+          expiresAt: { gt: now },
+          user: { deletedAt: null, role: UserRole.USER },
+        },
         select: {
           id: true,
           status: true,
@@ -56,37 +72,41 @@ export class AdminAccountsService {
           user: { select: { id: true, email: true, username: true } },
           invitedBy: { select: { id: true, username: true } },
         },
-        orderBy: { createdAt: 'desc' },
+        orderBy: [{ createdAt: 'desc' }, { id: 'desc' }],
       }),
     ]);
     return { accounts, invites };
   }
 
   async invite(actor: AdminActor, userId: string, context: AdminRequestContext) {
-    const target = await this.prisma.user.findUnique({
-      where: { id: userId },
-      select: { id: true, email: true, username: true, role: true, deletedAt: true },
-    });
-    if (!target || target.deletedAt) throw notFound(ErrorCode.USER_NOT_FOUND, '用户不存在');
-    if (target.role !== UserRole.USER) {
-      throw conflict(ErrorCode.ADMIN_INVITE_CONFLICT, '该用户已经是管理员');
-    }
     const rawToken = randomBytes(32).toString('base64url');
     const adminEntryUrl = this.config.get<string>('app.adminWebEntryUrl');
     const webUrl = this.config.get<string>('app.webUrl');
-    if (!adminEntryUrl && !webUrl) {
-      throw new Error('缺少管理员邀请入口地址');
-    }
+    if (!adminEntryUrl && !webUrl) throw new Error('缺少管理员邀请入口地址');
     const inviteUrl = new URL(adminEntryUrl || '/station/invite', webUrl);
     inviteUrl.searchParams.set('token', rawToken);
     const invite = await this.prisma
       .$transaction(async (tx) => {
+        await lockSupervisor(tx, actor.id, [userId]);
+        const target = await tx.user.findUnique({
+          where: { id: userId },
+          select: { role: true, deletedAt: true },
+        });
+        if (!target || target.deletedAt) throw notFound(ErrorCode.USER_NOT_FOUND, '用户不存在');
+        if (target.role !== UserRole.USER)
+          throw conflict(ErrorCode.ADMIN_INVITE_CONFLICT, '该用户已经是管理员');
+        const now = new Date();
+        // 唯一索引仅允许一条 PENDING。自然到期但从未被打开的邀请也要释放名额。
+        await tx.adminInvite.updateMany({
+          where: { userId, status: 'PENDING', expiresAt: { lte: now } },
+          data: { status: 'EXPIRED' },
+        });
         const created = await tx.adminInvite.create({
           data: {
             userId,
             invitedById: actor.id,
             tokenHash: this.hash(rawToken),
-            expiresAt: new Date(Date.now() + INVITE_TTL_MS),
+            expiresAt: new Date(now.getTime() + INVITE_TTL_MS),
           },
           select: { id: true, expiresAt: true, user: { select: { email: true } } },
         });
@@ -104,17 +124,44 @@ export class AdminAccountsService {
         return created;
       })
       .catch((error: unknown) => {
-        if ((error as { code?: string }).code === 'P2002') {
+        if (isUniqueConstraintViolation(error)) {
           throw conflict(ErrorCode.ADMIN_INVITE_CONFLICT, '该用户已有待处理的管理员邀请');
         }
         throw error;
       });
-    await this.email.sendAdminInvite(invite.user.email, inviteUrl.toString());
+    try {
+      await this.email.sendAdminInvite(invite.user.email, inviteUrl.toString());
+    } catch {
+      await this.prisma.$transaction(async (tx) => {
+        const result = await tx.adminInvite.updateMany({
+          where: { id: invite.id, status: 'PENDING' },
+          data: { status: 'CANCELED', canceledAt: new Date() },
+        });
+        if (!result.count) return;
+        await this.audit.record(
+          {
+            actorId: actor.id,
+            action: AuditAction.ADMIN_INVITE_CANCELED,
+            targetType: AuditTargetType.ADMIN_INVITE,
+            targetId: invite.id,
+            reason: '邀请邮件发送失败',
+            ...context,
+          },
+          tx,
+        );
+      });
+      throw new BusinessException(
+        ErrorCode.INTERNAL_ERROR,
+        '邀请邮件发送失败，请重试',
+        HttpStatus.SERVICE_UNAVAILABLE,
+      );
+    }
     return { id: invite.id, expiresAt: invite.expiresAt };
   }
 
   async accept(rawToken: string, userId: string) {
-    await this.prisma.$transaction(async (tx) => {
+    const accepted = await this.prisma.$transaction(async (tx) => {
+      await lockInteractionUsers(tx, [userId]);
       const invite = await tx.adminInvite.findUnique({
         where: { tokenHash: this.hash(rawToken) },
         include: { user: { select: { role: true, deletedAt: true } } },
@@ -122,25 +169,24 @@ export class AdminAccountsService {
       if (!invite || invite.userId !== userId || invite.status !== AdminInviteStatus.PENDING) {
         throw notFound(ErrorCode.NOT_FOUND, '管理员邀请不存在');
       }
-      if (invite.expiresAt <= new Date()) {
-        await tx.adminInvite.update({
-          where: { id: invite.id },
-          data: { status: AdminInviteStatus.EXPIRED },
+      const now = new Date();
+      if (invite.expiresAt <= now) {
+        await tx.adminInvite.updateMany({
+          where: { id: invite.id, status: 'PENDING', expiresAt: { lte: now } },
+          data: { status: 'EXPIRED' },
         });
-        throw conflict(ErrorCode.ADMIN_INVITE_CONFLICT, '管理员邀请已过期');
+        // 先提交过期状态，再向客户端返回 409。
+        return false;
       }
       if (invite.user.deletedAt || invite.user.role !== UserRole.USER) {
         throw conflict(ErrorCode.ADMIN_INVITE_CONFLICT, '账号状态已变化，无法接受邀请');
       }
-      const now = new Date();
-      await tx.user.update({
-        where: { id: userId },
-        data: { role: UserRole.ADMIN },
+      const claimed = await tx.adminInvite.updateMany({
+        where: { id: invite.id, status: 'PENDING', expiresAt: { gt: now } },
+        data: { status: 'ACCEPTED', acceptedAt: now },
       });
-      await tx.adminInvite.update({
-        where: { id: invite.id },
-        data: { status: AdminInviteStatus.ACCEPTED, acceptedAt: now },
-      });
+      if (!claimed.count) throw conflict(ErrorCode.ADMIN_INVITE_CONFLICT, '邀请已经处理');
+      await this.changeRole(tx, userId, UserRole.USER, UserRole.ADMIN);
       await tx.refreshToken.updateMany({
         where: { userId, revokedAt: null },
         data: { revokedAt: now },
@@ -155,21 +201,28 @@ export class AdminAccountsService {
         },
         tx,
       );
+      return true;
     });
+    if (!accepted) throw conflict(ErrorCode.ADMIN_INVITE_CONFLICT, '管理员邀请已过期');
     return { message: '邀请已接受，请从站务台重新登录' };
   }
 
   async cancel(actor: AdminActor, inviteId: string, reason: string, context: AdminRequestContext) {
-    const invite = await this.prisma.adminInvite.findUnique({ where: { id: inviteId } });
-    if (!invite) throw notFound(ErrorCode.NOT_FOUND, '管理员邀请不存在');
-    if (invite.status !== AdminInviteStatus.PENDING) {
-      throw conflict(ErrorCode.ADMIN_INVITE_CONFLICT, '邀请已经处理');
-    }
     await this.prisma.$transaction(async (tx) => {
-      await tx.adminInvite.update({
+      await lockSupervisor(tx, actor.id);
+      const invite = await tx.adminInvite.findUnique({
         where: { id: inviteId },
-        data: { status: AdminInviteStatus.CANCELED, canceledAt: new Date() },
+        select: { status: true },
       });
+      if (!invite) throw notFound(ErrorCode.NOT_FOUND, '管理员邀请不存在');
+      if (invite.status !== AdminInviteStatus.PENDING)
+        throw conflict(ErrorCode.ADMIN_INVITE_CONFLICT, '邀请已经处理');
+      const now = new Date();
+      const canceled = await tx.adminInvite.updateMany({
+        where: { id: inviteId, status: 'PENDING', expiresAt: { gt: now } },
+        data: { status: 'CANCELED', canceledAt: now },
+      });
+      if (!canceled.count) throw conflict(ErrorCode.ADMIN_INVITE_CONFLICT, '邀请已处理或已过期');
       await this.audit.record(
         {
           actorId: actor.id,
@@ -185,28 +238,45 @@ export class AdminAccountsService {
     return { message: '邀请已取消' };
   }
 
+  private async changeRole(
+    tx: Prisma.TransactionClient,
+    userId: string,
+    from: UserRole,
+    to: UserRole,
+  ) {
+    const changed = await tx.user.updateMany({
+      where: { id: userId, role: from, deletedAt: null },
+      data: { role: to },
+    });
+    if (changed.count !== 1) throw conflict(ErrorCode.CONFLICT, '账号状态已变更，请刷新后重试');
+  }
+
+  private async requireAdmin(tx: Prisma.TransactionClient, id: string, transfer: boolean) {
+    const target = await tx.user.findUnique({
+      where: { id },
+      select: {
+        role: true,
+        deletedAt: true,
+        sanctions: { where: activeSanctionWhere(), take: 1, select: { id: true } },
+      },
+    });
+    if (!target || target.deletedAt) throw notFound(ErrorCode.USER_NOT_FOUND, '用户不存在');
+    if (transfer && target.sanctions?.length)
+      throw conflict(ErrorCode.CONFLICT, '接任账号当前不可用');
+    if (target.role !== UserRole.ADMIN) {
+      if (transfer) throw conflict(ErrorCode.CONFLICT, '接任人必须已经是普通管理员');
+      throw conflict(ErrorCode.ADMIN_INVITE_CONFLICT, '目标不是普通管理员');
+    }
+  }
+
   async revoke(actor: AdminActor, userId: string, reason: string, context: AdminRequestContext) {
     if (actor.id === userId)
       throw conflict(ErrorCode.CANNOT_MODERATE_ADMIN, '不能撤销自己的管理员身份');
-    const target = await this.prisma.user.findUnique({
-      where: { id: userId },
-      select: { role: true },
-    });
-    if (!target) throw notFound(ErrorCode.USER_NOT_FOUND, '用户不存在');
-    if (target.role !== UserRole.ADMIN) {
-      throw conflict(ErrorCode.ADMIN_INVITE_CONFLICT, '目标不是普通管理员');
-    }
-    const now = new Date();
     await this.prisma.$transaction(async (tx) => {
-      await tx.user.update({ where: { id: userId }, data: { role: UserRole.USER } });
-      await tx.adminSession.updateMany({
-        where: { userId, revokedAt: null },
-        data: { revokedAt: now },
-      });
-      await tx.refreshToken.updateMany({
-        where: { userId, revokedAt: null },
-        data: { revokedAt: now },
-      });
+      await lockSupervisor(tx, actor.id, [userId]);
+      await this.requireAdmin(tx, userId, false);
+      await this.changeRole(tx, userId, UserRole.ADMIN, UserRole.USER);
+      await revokeRoleSessions(tx, [userId]);
       await this.audit.record(
         {
           actorId: actor.id,
@@ -230,26 +300,12 @@ export class AdminAccountsService {
     context: AdminRequestContext,
   ) {
     if (actor.id === targetId) throw conflict(ErrorCode.CONFLICT, '接任人不能是自己');
-    const target = await this.prisma.user.findUnique({
-      where: { id: targetId },
-      select: { role: true },
-    });
-    if (!target) throw notFound(ErrorCode.USER_NOT_FOUND, '用户不存在');
-    if (target.role !== UserRole.ADMIN) {
-      throw conflict(ErrorCode.CONFLICT, '接任人必须已经是普通管理员');
-    }
-    const now = new Date();
     await this.prisma.$transaction(async (tx) => {
-      await tx.user.update({ where: { id: actor.id }, data: { role: UserRole.ADMIN } });
-      await tx.user.update({ where: { id: targetId }, data: { role: UserRole.SUPER_ADMIN } });
-      await tx.adminSession.updateMany({
-        where: { userId: { in: [actor.id, targetId] }, revokedAt: null },
-        data: { revokedAt: now },
-      });
-      await tx.refreshToken.updateMany({
-        where: { userId: { in: [actor.id, targetId] }, revokedAt: null },
-        data: { revokedAt: now },
-      });
+      await lockSupervisor(tx, actor.id, [targetId]);
+      await this.requireAdmin(tx, targetId, true);
+      await this.changeRole(tx, actor.id, UserRole.SUPER_ADMIN, UserRole.ADMIN);
+      await this.changeRole(tx, targetId, UserRole.ADMIN, UserRole.SUPER_ADMIN);
+      await revokeRoleSessions(tx, [actor.id, targetId]);
       await this.audit.record(
         {
           actorId: actor.id,

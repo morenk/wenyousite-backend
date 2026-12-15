@@ -1,4 +1,5 @@
-import { visibleUserWhere, visibleThreadOwnerWhere } from '../access/block-visibility.where';
+import { adminNotificationWhere, isAdminNotification, publicNotificationEventKey } from './admin-notification';
+import { accessibleThreadWhere, visibleUserWhere, visibleThreadOwnerWhere } from '../access/block-visibility.where';
 import { Injectable } from '@nestjs/common';
 import { ContentRemovalSource, NotificationType, Prisma } from '@prisma/client';
 import { PrismaService } from '../prisma/prisma.service';
@@ -23,9 +24,21 @@ const CONTENT_NOTIFICATION_TYPES: NotificationType[] = [
   'like',
 ];
 
-function normalizePayload(value: unknown): Record<string, unknown> | null {
+function normalizePayload(value: unknown, hideThread = false): Record<string, unknown> | null {
   if (!value || typeof value !== 'object' || Array.isArray(value)) return null;
-  return { ...(value as Record<string, unknown>), schemaVersion: 1 };
+  const payload = { ...(value as Record<string, unknown>) };
+  for (const key of ['title', 'campaignId']) {
+    if (key in payload) {
+      const field = payload[key];
+      payload[key] = typeof field === 'string' ? field.trim() || null : null;
+    }
+  }
+  if (hideThread) {
+    delete payload.threadId;
+    delete payload.threadTitle;
+    delete payload.subthreadTitle;
+  }
+  return { ...payload, schemaVersion: 1 };
 }
 
 interface LoadedNotificationTarget {
@@ -185,7 +198,7 @@ export class NotificationsService {
         extra,
         { id: { notIn: hiddenAggregates.map((row) => row.id) } },
         { OR: [{ fromUserId: null }, { fromUser: user }] },
-        { OR: [{ threadId: null }, { thread: owner }] },
+        { OR: [{ threadId: null }, { thread: owner }, adminNotificationWhere()] },
         { OR: [{ postId: null }, { post: { author: user, thread: owner,
           OR: [{ parentPostId: null }, { parentPost: { author: user } }],
         } }] },
@@ -196,6 +209,8 @@ export class NotificationsService {
         {
           OR: [
             { threadId: null, postId: null },
+            // 站务正文独立于跳转目标。目标失效后仍可读，返回时另行剥离不可见的关联信息。
+            adminNotificationWhere(),
             { thread: { published: true, visibility: 'PUBLIC' } },
             {
               thread: {
@@ -255,7 +270,15 @@ export class NotificationsService {
                 ],
               },
             },
-            { postId: null, threadId: { not: null }, thread: { deletedAt: null } },
+            {
+              postId: null,
+              threadId: { not: null },
+              thread: { deletedAt: null },
+              OR: [
+                { NOT: adminNotificationWhere() },
+                { thread: { ...accessibleThreadWhere(), ...visibleThreadOwnerWhere(userId) } },
+              ],
+            },
             {
               postId: { not: null },
               post: {
@@ -300,7 +323,7 @@ export class NotificationsService {
     }
     const notifs = await this.prisma.notification.findMany({
       where,
-      orderBy: { createdAt: 'desc' },
+      orderBy: [{ createdAt: 'desc' }, { id: 'desc' }],
       take: take + 1,
       cursor: cursor ? { id: cursor } : undefined,
       skip: cursor ? 1 : 0,
@@ -333,19 +356,36 @@ export class NotificationsService {
     const hasMore = notifs.length > take;
     if (hasMore) notifs.pop();
 
+    const threadIds = notifs.flatMap((item) =>
+      isAdminNotification(item) && item.threadId ? [item.threadId] : [],
+    );
+    const targets = threadIds.length
+      ? await this.prisma.thread.findMany({
+          where: { id: { in: [...new Set(threadIds)] }, ...accessibleThreadWhere(), ...visibleThreadOwnerWhere(userId) },
+          select: { id: true },
+        })
+      : [];
+    const visibleTargets = new Set(targets.map(({ id }) => id));
     const invalidIds: string[] = [];
     const normalizedNotifs = notifs.map((notification) => {
       const normalizedType =
         notification.type === 'new_floor' || notification.type === 'subthread_created'
           ? 'new_post'
           : notification.type;
-      const state = notificationTargetState({ ...notification, type: normalizedType });
+      const hiddenThread = Boolean(
+        isAdminNotification(notification) && notification.threadId && !visibleTargets.has(notification.threadId),
+      );
+      const state = hiddenThread
+        ? 'CONTENT_DELETED'
+        : notificationTargetState({ ...notification, type: normalizedType });
       const unavailable = state === 'CONTENT_DELETED' || state === 'USER_DEACTIVATED';
       if (unavailable && !notification.isRead) invalidIds.push(notification.id);
       return {
         ...notification,
         type: normalizedType,
-        payload: normalizePayload(notification.payload),
+        eventKey: publicNotificationEventKey(notification),
+        payload: normalizePayload(notification.payload, hiddenThread),
+        thread: hiddenThread ? null : notification.thread,
         post: notification.post
           ? {
               id: notification.post.id,

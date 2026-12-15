@@ -53,11 +53,11 @@ export class AdminContentQueryDto extends CursorPaginationDto {
   status?: 'ACTIVE' | 'HIDDEN';
   @ApiPropertyOptional({ format: 'date-time' })
   @IsOptional()
-  @IsDateString()
+  @IsDateString({ strict: true })
   createdAfter?: string;
   @ApiPropertyOptional({ format: 'date-time' })
   @IsOptional()
-  @IsDateString()
+  @IsDateString({ strict: true })
   createdBefore?: string;
   @ApiPropertyOptional({ pattern: CATEGORY_SLUG_PATTERN_SOURCE, minLength: 1, maxLength: 50 })
   @Transform(({ value }) => normalizeCategorySlugValue(value))

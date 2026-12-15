@@ -1,0 +1,48 @@
+{
+  "notification": {
+    "id": "c000000000000000000000001",
+    "userId": "c000000000000000000000002",
+    "type": "system",
+    "content": "评论与私聊将在维护结束后恢复。\n请保存尚未提交的内容。",
+    "payload": {
+      "title": "维护安排",
+      "campaignId": "c000000000000000000000003",
+      "schemaVersion": 1
+    },
+    "postId": null,
+    "threadId": "c000000000000000000000004",
+    "momentId": null,
+    "momentCommentId": null,
+    "fromUserId": null,
+    "eventKey": "campaign:c000000000000000000000003:c000000000000000000000002",
+    "isRead": false,
+    "createdAt": "2026-12-15T00:00:00.000Z",
+    "campaignId": "c000000000000000000000003",
+    "post": null,
+    "thread": {
+      "id": "c000000000000000000000004",
+      "title": "站点维护进度",
+      "deletedAt": null
+    },
+    "moment": null,
+    "momentComment": null,
+    "fromUser": null,
+    "mediaAudios": [],
+    "mediaDisplays": [],
+    "target": {
+      "kind": "thread",
+      "state": "ACTIVE",
+      "threadId": "c000000000000000000000004",
+      "postId": null,
+      "momentId": null,
+      "momentCommentId": null,
+      "userId": null
+    }
+  },
+  "maintenanceNotice": {
+    "title": "今晚维护",
+    "content": "维护期间仍可浏览主题帖。",
+    "startsAt": "2026-12-15T00:00:00.000Z",
+    "endsAt": "2026-12-15T01:00:00.000Z"
+  }
+}

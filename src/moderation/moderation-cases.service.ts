@@ -140,6 +140,20 @@ export class ModerationCasesService {
       }
       this.assertResolution(current.targetType, dto);
       const now = new Date();
+      // 先领取仍待处理的记录；副作用与审计均在同一事务，失败时一并回滚。
+      const claim = await tx.moderationCase.updateMany({
+        where: { id, status: ModerationCaseStatus.OPEN },
+        data: {
+          status:
+            dto.outcome === 'RESOLVED'
+              ? ModerationCaseStatus.RESOLVED
+              : ModerationCaseStatus.DISMISSED,
+          resolvedById: actor.id,
+          resolvedAt: now,
+        },
+      });
+      if (claim.count !== 1)
+        throw conflict(ErrorCode.MODERATION_CASE_ALREADY_CLOSED, '案件已经结案');
       let decisionId: string | undefined;
       if (dto.outcome === 'RESOLVED' && dto.action) {
         const decision = await tx.moderationDecision.create({
@@ -205,17 +219,6 @@ export class ModerationCasesService {
           handledBy: actor.id,
           handledAt: now,
           resolutionNote: dto.publicExplanation.trim(),
-        },
-      });
-      await tx.moderationCase.update({
-        where: { id },
-        data: {
-          status:
-            dto.outcome === 'RESOLVED'
-              ? ModerationCaseStatus.RESOLVED
-              : ModerationCaseStatus.DISMISSED,
-          resolvedById: actor.id,
-          resolvedAt: now,
         },
       });
       if (dto.outcome === 'DISMISSED') {
@@ -379,6 +382,20 @@ export class ModerationCasesService {
         throw conflict(ErrorCode.CONFLICT, '申诉已经处理');
       }
       const now = new Date();
+      // 先领取仍待处理的记录；副作用与审计均在同一事务，失败时一并回滚。
+      const claim = await tx.moderationAppeal.updateMany({
+        where: { id, status: ModerationAppealStatus.PENDING },
+        data: {
+          status:
+            dto.outcome === 'OVERTURNED'
+              ? ModerationAppealStatus.OVERTURNED
+              : ModerationAppealStatus.UPHELD,
+          handledById: actor.id,
+          handledNote: dto.note.trim(),
+          handledAt: now,
+        },
+      });
+      if (claim.count !== 1) throw conflict(ErrorCode.CONFLICT, '申诉已经处理');
       if (dto.outcome === 'OVERTURNED') {
         if (!appeal.decision.active) throw conflict(ErrorCode.CONFLICT, '治理决定已经撤销');
         if (appeal.decision.action === ModerationDecisionAction.HIDE_CONTENT) {
@@ -399,18 +416,6 @@ export class ModerationCasesService {
           data: { active: false, reversedAt: now, reversedById: actor.id },
         });
       }
-      await tx.moderationAppeal.update({
-        where: { id },
-        data: {
-          status:
-            dto.outcome === 'OVERTURNED'
-              ? ModerationAppealStatus.OVERTURNED
-              : ModerationAppealStatus.UPHELD,
-          handledById: actor.id,
-          handledNote: dto.note.trim(),
-          handledAt: now,
-        },
-      });
       await this.audit.record(
         {
           actorId: actor.id,

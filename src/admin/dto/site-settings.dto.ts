@@ -1,15 +1,24 @@
 import { ApiPropertyOptional } from '@nestjs/swagger';
-import { IsDateString, IsOptional, IsString, MaxLength } from 'class-validator';
+import { ValidateIf, IsDateString, IsOptional, IsString, MaxLength } from 'class-validator';
 
 export class UpdateSiteSettingsDto {
+  @ApiPropertyOptional({
+    type: String,
+    format: 'date-time',
+    description: '读取设置时的 updatedAt，不匹配则返回 409',
+  })
+  @ValidateIf((_dto, value) => value !== undefined)
+  @IsDateString({ strict: true })
+  expectedUpdatedAt?: string;
+
   @ApiPropertyOptional({ type: String, format: 'date-time', nullable: true })
   @IsOptional()
-  @IsDateString()
+  @IsDateString({ strict: true })
   registrationPausedUntil?: string | null;
 
   @ApiPropertyOptional({ type: String, format: 'date-time', nullable: true })
   @IsOptional()
-  @IsDateString()
+  @IsDateString({ strict: true })
   contentWritesPausedUntil?: string | null;
 
   @ApiPropertyOptional({ type: String, maxLength: 60, nullable: true })
@@ -26,11 +35,11 @@ export class UpdateSiteSettingsDto {
 
   @ApiPropertyOptional({ type: String, format: 'date-time', nullable: true })
   @IsOptional()
-  @IsDateString()
+  @IsDateString({ strict: true })
   maintenanceStartsAt?: string | null;
 
   @ApiPropertyOptional({ type: String, format: 'date-time', nullable: true })
   @IsOptional()
-  @IsDateString()
+  @IsDateString({ strict: true })
   maintenanceEndsAt?: string | null;
 }

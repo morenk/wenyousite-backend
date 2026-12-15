@@ -22,7 +22,7 @@ describe('ReportsService behavior', () => {
       updateMany: jest.fn(),
       findUniqueOrThrow: jest.fn(),
     },
-    moderationCase: { findFirst: jest.fn(), create: jest.fn() },
+    moderationCase: { updateMany: jest.fn(), findFirst: jest.fn(), create: jest.fn() },
     user: { findUnique: jest.fn() },
     thread: { findFirst: jest.fn(), findUnique: jest.fn() },
     post: { findFirst: jest.fn(), findUnique: jest.fn() },
@@ -47,6 +47,7 @@ describe('ReportsService behavior', () => {
     prisma.$transaction.mockImplementation(async (callback: (tx: typeof prisma) => unknown) =>
       callback(prisma),
     );
+    prisma.moderationCase.updateMany.mockResolvedValue({ count: 1 });
     prisma.moderationCase.findFirst.mockResolvedValue({ id: 'case-1' });
     prisma.moderationCase.create.mockResolvedValue({ id: 'case-new' });
     prisma.report.create.mockImplementation(async ({ data }) => ({ id: 'report-1', ...data }));
@@ -224,6 +225,17 @@ describe('ReportsService behavior', () => {
     await expect(service.create(reporterId, createDto(targetType))).rejects.toMatchObject({
       errorCode: ErrorCode.BAD_REQUEST,
     });
+  });
+
+  it('提交举报时关联案件恰好结案，不能把待处理举报写到已结案集合', async () => {
+    prisma.user.findUnique.mockResolvedValue({ id: 'target-1', username: 'target' });
+    prisma.moderationCase.updateMany.mockResolvedValueOnce({ count: 0 });
+    const result = await service.create(reporterId, createDto(ReportTargetType.USER));
+    expect(prisma.moderationCase.updateMany).toHaveBeenCalledWith({
+      where: { id: 'case-1', status: 'OPEN' },
+      data: { updatedAt: expect.any(Date) },
+    });
+    expect(result.caseId).toBe('case-new');
   });
 
   it('没有开放案件时创建案件，并规范化举报说明', async () => {

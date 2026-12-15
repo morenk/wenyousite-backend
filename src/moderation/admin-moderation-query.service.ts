@@ -18,6 +18,21 @@ import {
   AuditLogQueryDto,
 } from './dto/moderation.dto';
 
+/** 旧版即时通知曾写入正文摘要，只在读取时脱敏，保留不可变审计原件。 */
+function publicAuditMetadata(action: string, metadata: Prisma.JsonValue): Prisma.JsonValue {
+  if (
+    action !== 'SYSTEM_NOTIFICATION_SENT' ||
+    !metadata ||
+    typeof metadata !== 'object' ||
+    Array.isArray(metadata)
+  ) {
+    return metadata;
+  }
+  const safe = { ...metadata };
+  delete safe.content;
+  return safe;
+}
+
 type HiddenContentType = 'THREAD' | 'POST' | 'MOMENT' | 'MOMENT_COMMENT';
 
 interface HiddenContentCursor {
@@ -446,7 +461,13 @@ export class AdminModerationQueryService {
     });
     const hasMore = logs.length > take;
     if (hasMore) logs.pop();
-    return paginate(logs, { cursor: logs.at(-1)?.id ?? null, hasMore });
+    return paginate(
+      logs.map((log) => ({
+        ...log,
+        metadata: publicAuditMetadata(log.action, log.metadata),
+      })),
+      { cursor: logs.at(-1)?.id ?? null, hasMore },
+    );
   }
 
   async exportAuditLogs(query: AuditLogQueryDto) {
@@ -478,7 +499,7 @@ export class AdminModerationQueryService {
         targetId: log.targetId ?? '',
         reportId: log.reportId ?? '',
         reason: log.reason ?? '',
-        metadata: log.metadata ? JSON.stringify(log.metadata) : '',
+        metadata: log.metadata ? JSON.stringify(publicAuditMetadata(log.action, log.metadata)) : '',
       })),
       {
         bom: true,
@@ -502,6 +523,13 @@ export class AdminModerationQueryService {
   }
 
   private auditWhere(query: AuditLogQueryDto): Prisma.AuditLogWhereInput {
+    if (
+      query.createdAfter &&
+      query.createdBefore &&
+      new Date(query.createdAfter) > new Date(query.createdBefore)
+    ) {
+      throw new BusinessException(ErrorCode.BAD_REQUEST, '开始时间不得晚于结束时间');
+    }
     const where: Prisma.AuditLogWhereInput = {};
     if (query.action) where.action = query.action;
     if (query.targetType) where.targetType = query.targetType;

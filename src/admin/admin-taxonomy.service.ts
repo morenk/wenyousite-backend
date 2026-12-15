@@ -91,7 +91,7 @@ export class AdminTaxonomyService {
         );
         return created;
       });
-      await this.invalidateThreadCategoryReadModels();
+      await this.invalidateThreadReadModels();
       return category;
     } catch (error) {
       if (isUniqueConstraintViolation(error)) {
@@ -142,7 +142,7 @@ export class AdminTaxonomyService {
         );
         return updated;
       });
-      await this.invalidateThreadCategoryReadModels();
+      await this.invalidateThreadReadModels();
       return category;
     } catch (error) {
       if (isUniqueConstraintViolation(error)) {
@@ -156,7 +156,7 @@ export class AdminTaxonomyService {
     }
   }
 
-  private async invalidateThreadCategoryReadModels() {
+  private async invalidateThreadReadModels() {
     await Promise.all([
       this.cache.delByPattern(this.cache.buildKey('threads', 'list', '*')),
       this.cache.delByPattern(this.cache.buildKey('thread', '*')),
@@ -253,7 +253,8 @@ export class AdminTaxonomyService {
         );
         return updated;
       });
-      await this.tags.invalidateCache();
+      // 主题详情和列表都内嵌标签名称、颜色及启用状态。
+      await Promise.all([this.tags.invalidateCache(), this.invalidateThreadReadModels()]);
       return tag;
     } catch (error) {
       if (isUniqueConstraintViolation(error)) {

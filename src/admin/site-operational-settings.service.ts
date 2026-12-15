@@ -33,19 +33,7 @@ export class SiteOperationalSettingsService {
 
   async assertRequestAllowed(path: string, method: string) {
     if (!['POST', 'PUT', 'PATCH', 'DELETE'].includes(method)) return;
-    const settings = await this.pauseState();
-    const now = new Date();
-    if (
-      path.startsWith('/api/v1/auth/register/') &&
-      settings.registrationPausedUntil &&
-      settings.registrationPausedUntil > now
-    ) {
-      throw new BusinessException(
-        ErrorCode.REGISTRATION_PAUSED,
-        `注册暂时关闭至 ${settings.registrationPausedUntil.toISOString()}`,
-        HttpStatus.SERVICE_UNAVAILABLE,
-      );
-    }
+    const registration = path.startsWith('/api/v1/auth/register/');
     const contentPrefixes = [
       '/api/v1/threads',
       '/api/v1/subthreads',
@@ -57,8 +45,27 @@ export class SiteOperationalSettingsService {
       '/api/v1/stickers',
       '/api/v1/tags',
     ];
+    const directMessage =
+      method === 'POST' && /^\/api\/v1\/direct-conversations(?:\/[^/]+\/messages)?\/?$/.test(path);
+    const contentWrite =
+      directMessage ||
+      contentPrefixes.some((prefix) => path === prefix || path.startsWith(prefix + '/'));
+    if (!registration && !contentWrite) return;
+    const settings = await this.pauseState();
+    const now = new Date();
     if (
-      contentPrefixes.some((prefix) => path.startsWith(prefix)) &&
+      registration &&
+      settings.registrationPausedUntil &&
+      settings.registrationPausedUntil > now
+    ) {
+      throw new BusinessException(
+        ErrorCode.REGISTRATION_PAUSED,
+        `注册暂时关闭至 ${settings.registrationPausedUntil.toISOString()}`,
+        HttpStatus.SERVICE_UNAVAILABLE,
+      );
+    }
+    if (
+      contentWrite &&
       settings.contentWritesPausedUntil &&
       settings.contentWritesPausedUntil > now
     ) {
@@ -102,19 +109,39 @@ export class SiteOperationalSettingsService {
         ? { maintenanceEndsAt: dto.maintenanceEndsAt ? new Date(dto.maintenanceEndsAt) : null }
         : {}),
     };
+    if (!Object.keys(data).length) {
+      throw new BusinessException(ErrorCode.BAD_REQUEST, '请提供要更新的设置');
+    }
     const result = await this.prisma.$transaction(async (tx) => {
-      const settings = await tx.siteOperationalSettings.upsert({
-        where: { id: 'default' },
-        create: { id: 'default', ...data },
-        update: data,
-      });
+      const expected = dto.expectedUpdatedAt ? new Date(dto.expectedUpdatedAt) : null;
+      const settings = expected
+        ? (
+            await tx.siteOperationalSettings.updateManyAndReturn({
+              where: { id: 'default', updatedAt: expected },
+              data: { ...data, updatedAt: new Date(Math.max(Date.now(), expected.getTime() + 1)) },
+            })
+          )[0]
+        : await tx.siteOperationalSettings.upsert({
+            where: { id: 'default' },
+            create: { id: 'default', ...data },
+            update: data,
+          });
+      if (!settings) {
+        throw new BusinessException(
+          ErrorCode.CONFLICT,
+          '设置已变更，请刷新后重试',
+          HttpStatus.CONFLICT,
+        );
+      }
+      // 使用写锁内返回的完整记录校验单字段更新，失败时连同设置与审计一起回滚。
+      this.assertMaintenanceWindow(settings);
       await this.audit.record(
         {
           actorId: actor.id,
           action: AuditAction.SITE_SETTINGS_UPDATED,
           targetType: AuditTargetType.SITE_SETTINGS,
           targetId: 'default',
-          metadata: { changedFields: Object.keys(data), actorUsername: actor.username },
+          metadata: { changedFields: Object.keys(data) },
           ...context,
         },
         tx,
@@ -136,7 +163,10 @@ export class SiteOperationalSettingsService {
     return this.cached;
   }
 
-  private assertMaintenanceWindow(dto: UpdateSiteSettingsDto) {
+  private assertMaintenanceWindow(dto: {
+    maintenanceStartsAt?: string | Date | null;
+    maintenanceEndsAt?: string | Date | null;
+  }) {
     if (dto.maintenanceStartsAt && dto.maintenanceEndsAt) {
       if (new Date(dto.maintenanceStartsAt) >= new Date(dto.maintenanceEndsAt)) {
         throw new BusinessException(ErrorCode.BAD_REQUEST, '维护结束时间必须晚于开始时间');

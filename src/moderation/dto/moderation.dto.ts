@@ -1,3 +1,4 @@
+import { Transform } from 'class-transformer';
 import {
   IsDateString,
   IsEnum,
@@ -17,6 +18,7 @@ export class SanctionUserDto {
   type!: UserSanctionType;
 
   @ApiProperty({ minLength: 1, maxLength: 500 })
+  @Transform(({ value }) => (typeof value === 'string' ? value.trim() : value))
   @IsString()
   @MinLength(1)
   @MaxLength(500)
@@ -24,12 +26,13 @@ export class SanctionUserDto {
 
   @ApiPropertyOptional({ format: 'date-time', description: '暂停结束时间；永久封禁时不得传入' })
   @IsOptional()
-  @IsDateString()
+  @IsDateString({ strict: true })
   endsAt?: string;
 }
 
 export class RevokeSanctionDto {
   @ApiProperty({ minLength: 1, maxLength: 500 })
+  @Transform(({ value }) => (typeof value === 'string' ? value.trim() : value))
   @IsString()
   @MinLength(1)
   @MaxLength(500)
@@ -38,6 +41,7 @@ export class RevokeSanctionDto {
 
 export class ModerateContentDto {
   @ApiProperty({ minLength: 1, maxLength: 500 })
+  @Transform(({ value }) => (typeof value === 'string' ? value.trim() : value))
   @IsString()
   @MinLength(1)
   @MaxLength(500)
@@ -50,6 +54,7 @@ export class UpdateAdminRoleDto {
   role!: 'USER' | 'ADMIN';
 
   @ApiProperty({ minLength: 1, maxLength: 500 })
+  @Transform(({ value }) => (typeof value === 'string' ? value.trim() : value))
   @IsString()
   @MinLength(1)
   @MaxLength(500)
@@ -103,12 +108,12 @@ export class AuditLogQueryDto extends CursorPaginationDto {
 
   @ApiPropertyOptional({ format: 'date-time' })
   @IsOptional()
-  @IsDateString()
+  @IsDateString({ strict: true })
   createdAfter?: string;
 
   @ApiPropertyOptional({ format: 'date-time' })
   @IsOptional()
-  @IsDateString()
+  @IsDateString({ strict: true })
   createdBefore?: string;
 }
 

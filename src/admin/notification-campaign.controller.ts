@@ -6,7 +6,7 @@ import { CurrentUser, CurrentUserPayload } from '../auth/decorators/current-user
 import { AdminActor, AdminRole } from '../moderation/admin-policy.service';
 import {
   CreateNotificationCampaignDto,
-  NotificationAudienceDto,
+  PreviewNotificationCampaignDto,
   NotificationCampaignQueryDto,
 } from './dto/notification-campaign.dto';
 import { NotificationCampaignService } from './notification-campaign.service';
@@ -35,8 +35,12 @@ export class NotificationCampaignController {
   @Post('preview')
   @ApiOperation({ summary: '预估通知接收人数' })
   @ApiOkResponse({ type: AdminRecipientCountResponseDto })
-  preview(@Body() audience: NotificationAudienceDto) {
-    return this.campaigns.preview(audience);
+  @ApiCreatedResponse({ type: AdminRecipientCountResponseDto })
+  preview(
+    @Body() audience: PreviewNotificationCampaignDto,
+    @CurrentUser() user: CurrentUserPayload,
+  ) {
+    return this.campaigns.preview(audience, user.id);
   }
 
   @Post()

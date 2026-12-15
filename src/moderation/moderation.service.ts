@@ -1,3 +1,4 @@
+import { lockCurrentAdmin, lockSupervisor, revokeRoleSessions } from './admin-role-transition';
 import { adminPostParentsVisible } from '../access/admin-content.where';
 import { HttpStatus, Injectable } from '@nestjs/common';
 import {
@@ -88,7 +89,7 @@ export class ModerationService {
     reportId?: string,
     decisionId?: string,
   ) {
-    await tx.$queryRaw`SELECT id FROM users WHERE id = ${targetId} FOR UPDATE`;
+    await lockCurrentAdmin(tx, actor.id, actor.role, [targetId]);
     const target = await tx.user.findUnique({
       where: { id: targetId },
       select: { id: true, role: true, deletedAt: true },
@@ -157,6 +158,12 @@ export class ModerationService {
         decisionId: decisionId ?? null,
       },
     });
+    if (target.role === UserRole.ADMIN) {
+      await tx.adminSession.updateMany({
+        where: { userId: targetId, revokedAt: null },
+        data: { revokedAt: now },
+      });
+    }
     await tx.refreshToken.updateMany({
       where: { userId: targetId, revokedAt: null },
       data: { revokedAt: now },
@@ -189,6 +196,7 @@ export class ModerationService {
     context: AdminRequestContext,
   ) {
     const result = await this.prisma.$transaction(async (tx) => {
+      await lockCurrentAdmin(tx, actor.id, actor.role, [targetId]);
       const target = await tx.user.findUnique({
         where: { id: targetId },
         select: { id: true, role: true, deletedAt: true },
@@ -239,6 +247,7 @@ export class ModerationService {
       throw new BusinessException(ErrorCode.BAD_REQUEST, '新增管理员必须使用邀请流程');
     }
     await this.prisma.$transaction(async (tx) => {
+      await lockSupervisor(tx, actor.id, [targetId]);
       const target = await tx.user.findUnique({
         where: { id: targetId },
         select: { id: true, role: true, deletedAt: true },
@@ -248,21 +257,12 @@ export class ModerationService {
       if (target.role === role) {
         throw conflict(ErrorCode.CONFLICT, '用户已经是目标角色');
       }
-      const updated = await tx.user.update({
-        where: { id: targetId },
+      const changed = await tx.user.updateMany({
+        where: { id: targetId, role: UserRole.ADMIN, deletedAt: null },
         data: { role },
-        select: {
-          id: true,
-          email: true,
-          username: true,
-          role: true,
-          createdAt: true,
-        },
       });
-      await tx.refreshToken.updateMany({
-        where: { userId: targetId, revokedAt: null },
-        data: { revokedAt: new Date() },
-      });
+      if (changed.count !== 1) throw conflict(ErrorCode.CONFLICT, '账号状态已变更，请刷新后重试');
+      await revokeRoleSessions(tx, [targetId]);
       await this.audit.record(
         {
           actorId: actor.id,
@@ -275,7 +275,6 @@ export class ModerationService {
         },
         tx,
       );
-      return updated;
     });
     this.finalizeUserMutation(targetId);
     return this.queries.getUser(targetId);
@@ -515,10 +514,7 @@ export class ModerationService {
           throw conflict(ErrorCode.CONTENT_STATE_CONFLICT, '只能恢复由管理员隐藏的帖子');
         }
         if (!adminPostParentsVisible(post)) {
-          throw conflict(
-            ErrorCode.CONTENT_STATE_CONFLICT,
-            '父级内容仍不可见，不能恢复帖子',
-          );
+          throw conflict(ErrorCode.CONTENT_STATE_CONFLICT, '父级内容仍不可见，不能恢复帖子');
         }
         await tx.post.update({
           where: { id: targetId },

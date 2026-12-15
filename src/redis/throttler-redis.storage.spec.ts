@@ -6,16 +6,16 @@ describe('ThrottlerRedisStorage', () => {
   let storage: ThrottlerRedisStorage;
 
   beforeEach(() => {
-    jest.clearAllMocks();
+    redis.eval.mockReset();
     storage = new ThrottlerRedisStorage(redis as unknown as Redis);
   });
 
-  it('使用带命名空间的 Redis Lua 原子累加并返回剩余窗口', async () => {
+  it('Redis 仍使用毫秒设置窗口，允许请求的 Reset 以整秒返回', async () => {
     redis.eval.mockResolvedValue([1, 9_500]);
 
     await expect(storage.increment('client-1', 10_000, 3, 0, 'default')).resolves.toEqual({
       totalHits: 1,
-      timeToExpire: 9_500,
+      timeToExpire: 10,
       isBlocked: false,
       timeToBlockExpire: 0,
     });
@@ -30,18 +30,52 @@ describe('ThrottlerRedisStorage', () => {
   it('超过限制时沿用当前窗口作为阻止剩余时间', async () => {
     redis.eval.mockResolvedValue([4, 8_000]);
 
-    await expect(storage.increment('client-1', 10_000, 3, 60, 'auth')).resolves.toEqual({
+    await expect(storage.increment('client-1', 10_000, 3, 60_000, 'auth')).resolves.toEqual({
       totalHits: 4,
-      timeToExpire: 8_000,
+      timeToExpire: 8,
       isBlocked: true,
-      timeToBlockExpire: 8_000,
+      timeToBlockExpire: 8,
     });
   });
 
-  it('Redis 返回已过期 TTL 时钳制为零且 limit=0 永不阻止', async () => {
+  it.each([
+    [60_000, 60],
+    [59_999, 60],
+    [1_001, 2],
+    [1_000, 1],
+    [999, 1],
+    [1, 1],
+    [0, 0],
+    [-1, 0],
+    [-2, 0],
+  ])('PTTL 为 %i 毫秒时，最后一次允许及首次拒绝均返回 %i 秒', async (pttl, seconds) => {
+    redis.eval.mockResolvedValueOnce([3, pttl]).mockResolvedValueOnce([4, pttl]);
+    const hit = () => storage.increment('login', 60_000, 3, 60_000, 'default');
+    await expect(hit()).resolves.toEqual({
+      totalHits: 3,
+      timeToExpire: seconds,
+      isBlocked: false,
+      timeToBlockExpire: 0,
+    });
+    await expect(hit()).resolves.toEqual({
+      totalHits: 4,
+      timeToExpire: seconds,
+      isBlocked: true,
+      timeToBlockExpire: seconds,
+    });
+    expect(redis.eval).toHaveBeenCalledTimes(2);
+    expect(redis.eval).toHaveBeenCalledWith(
+      expect.stringContaining("redis.call('PEXPIRE', KEYS[1], ARGV[1])"),
+      1,
+      'throttle:default:login',
+      60_000,
+    );
+  });
+
+  it('limit=0 不阻止请求，无过期时间时不会返回负秒数', async () => {
     redis.eval.mockResolvedValue([100, -1]);
 
-    await expect(storage.increment('client-1', 10_000, 0, 60, 'disabled')).resolves.toEqual({
+    await expect(storage.increment('client-1', 10_000, 0, 60_000, 'disabled')).resolves.toEqual({
       totalHits: 100,
       timeToExpire: 0,
       isBlocked: false,

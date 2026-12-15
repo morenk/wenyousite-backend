@@ -7,7 +7,7 @@ import { SiteOperationalSettingsService } from './site-operational-settings.serv
 describe('SiteOperationalSettingsService', () => {
   const prisma = {
     $transaction: jest.fn(),
-    siteOperationalSettings: { upsert: jest.fn() },
+    siteOperationalSettings: { upsert: jest.fn(), updateManyAndReturn: jest.fn() },
   };
   const audit = { record: jest.fn() };
   const actor = { id: 'admin-1', username: 'admin', role: UserRole.SUPER_ADMIN };
@@ -196,5 +196,67 @@ describe('SiteOperationalSettingsService', () => {
       ),
     ).rejects.toMatchObject({ errorCode: ErrorCode.BAD_REQUEST });
     expect(prisma.$transaction).not.toHaveBeenCalled();
+  });
+
+  it('只更新一个边界时，按同一事务合并结果检查窗口，错误不会记录成功审计', async () => {
+    prisma.siteOperationalSettings.upsert.mockResolvedValue({
+      maintenanceStartsAt: new Date('2026-12-15T05:00:00Z'),
+      maintenanceEndsAt: new Date('2026-12-15T04:00:00Z'),
+    });
+    await expect(
+      service.update(actor, { maintenanceStartsAt: '2026-12-15T05:00:00Z' }, context),
+    ).rejects.toMatchObject({ errorCode: ErrorCode.BAD_REQUEST });
+    expect(audit.record).not.toHaveBeenCalled();
+  });
+
+  it('根据读取时的 updatedAt 原子比对，过期不覆盖、清空不转成字符串', async () => {
+    const expectedUpdatedAt = new Date().toISOString();
+    prisma.siteOperationalSettings.updateManyAndReturn
+      .mockResolvedValueOnce([])
+      .mockResolvedValueOnce([{ maintenanceTitle: null, maintenanceContent: null }]);
+    const patch = { expectedUpdatedAt, maintenanceTitle: null, maintenanceContent: null };
+    await expect(service.update(actor, patch, context)).rejects.toMatchObject({ status: 409 });
+    expect(audit.record).not.toHaveBeenCalled();
+    await expect(service.update(actor, patch, context)).resolves.toEqual({
+      maintenanceTitle: null,
+      maintenanceContent: null,
+    });
+    expect(prisma.siteOperationalSettings.updateManyAndReturn).toHaveBeenCalledWith({
+      where: { id: 'default', updatedAt: new Date(expectedUpdatedAt) },
+      data: { updatedAt: expect.any(Date), maintenanceTitle: null, maintenanceContent: null },
+    });
+    expect(prisma.siteOperationalSettings.upsert).not.toHaveBeenCalled();
+  });
+
+  it('内容暂停覆盖真实会话发送与媒体接口，同时允许读取、举报、申诉和后台修复', async () => {
+    const until = new Date(Date.now() + 60_000);
+    prisma.siteOperationalSettings.upsert.mockResolvedValue({
+      registrationPausedUntil: until,
+      contentWritesPausedUntil: until,
+    });
+    for (const path of [
+      'direct-conversations',
+      'direct-conversations/one/messages',
+      'media/upload-done',
+    ]) {
+      await expect(service.assertRequestAllowed('/api/v1/' + path, 'POST')).rejects.toMatchObject({
+        errorCode: ErrorCode.CONTENT_WRITES_PAUSED,
+      });
+    }
+    await expect(
+      service.assertRequestAllowed('/api/v1/auth/register/verify-and-complete', 'POST'),
+    ).rejects.toMatchObject({ errorCode: ErrorCode.REGISTRATION_PAUSED });
+    for (const path of [
+      'auth/login',
+      'reports',
+      'moderation/appeals',
+      'moderation/appeal-token',
+      'direct-conversations/one/read',
+      'admin/operations/settings',
+    ]) {
+      await expect(
+        service.assertRequestAllowed('/api/v1/' + path, 'POST'),
+      ).resolves.toBeUndefined();
+    }
   });
 });
