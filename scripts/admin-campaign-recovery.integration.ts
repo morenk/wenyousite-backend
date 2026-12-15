@@ -119,54 +119,66 @@ export async function verifyCampaignRecovery(
     0,
   );
 
-  // 旧执行器第一批 500 人已确认，其中一人主动删除。第二批实存却尚未确认。
-  const legacy = await db.systemNotificationCampaign.create({
-    data: {
-      ...data,
-      status: 'SENDING',
-      dispatchAttempts: 1,
-      lastAttemptAt: expired,
-      dispatchCursor: users[499].id,
-      recipientCount: 500,
-    },
-  });
-  const prefix = 'campaign:' + legacy.id + ':';
-  await db.notification.createMany({
-    data: users.slice(1, 1000).map(({ id: userId }) => ({
-      type: 'system',
-      userId,
-      campaignId: legacy.id,
-      eventKey: prefix + userId,
-      content: data.content,
-    })),
-  });
-  // 仅凭活动外键或前缀不应把无关记录当成进度。
-  await db.notification.create({
-    data: {
-      type: 'system',
-      campaignId: legacy.id,
-      eventKey: prefix + users[1100].id,
-      userId: users[510].id,
-      content: '无关历史',
-    },
-  });
-  await run();
-  const resumed = await state(legacy.id);
-  assert.equal(resumed.status, 'SENT');
-  assert.equal(resumed.recipientCount, 1501);
-  assert.equal(
-    await db.notification.count({ where: { campaignId: legacy.id, userId: users[0].id } }),
-    0,
-  );
-  assert.equal(
-    await db.notification.count({ where: { campaignId: legacy.id, userId: { in: changedIds } } }),
-    3,
-  );
-  const keys = await db.notification.findMany({
-    where: { campaignId: legacy.id },
-    select: { userId: true, eventKey: true },
-  });
-  assert.equal(keys.filter((row) => row.eventKey === prefix + row.userId).length, 1500);
-  assert.equal(enqueued.length, 1498 + 501);
-  assert.equal(new Set(enqueued).size, enqueued.length);
+  // 旧执行器第 1 批确认后有一人删除。第 2 批连续中断时，转为管理员的 3 人仍有
+  // 实存记录，按新角色条件重选后又多写 3 人。更早的队列版仅在全部完成时写回进度。
+  for (const { dispatchAttempts, confirmed, storedThrough } of [
+    { dispatchAttempts: 1, confirmed: 500, storedThrough: 1000 },
+    { dispatchAttempts: 2, confirmed: 500, storedThrough: 1003 },
+    { dispatchAttempts: 0, confirmed: 0, storedThrough: 1000 },
+  ]) {
+    const deleted = confirmed ? 1 : 0;
+    const priorPushes: number = enqueued.length;
+    const legacy = await db.systemNotificationCampaign.create({
+      data: {
+        ...data,
+        status: 'SENDING',
+        dispatchAttempts,
+        lastAttemptAt: confirmed ? expired : null,
+        dispatchCursor: confirmed ? users[confirmed - 1].id : null,
+        recipientCount: confirmed,
+      },
+    });
+    const prefix = 'campaign:' + legacy.id + ':';
+    await db.notification.createMany({
+      data: users.slice(deleted, storedThrough).map(({ id: userId }) => ({
+        type: 'system',
+        userId,
+        campaignId: legacy.id,
+        eventKey: prefix + userId,
+        content: data.content,
+      })),
+    });
+    // 仅凭活动外键或前缀不应把无关记录当成进度。
+    await db.notification.create({
+      data: {
+        type: 'system',
+        campaignId: legacy.id,
+        eventKey: prefix + users[1100].id,
+        userId: users[510].id,
+        content: '无关历史',
+      },
+    });
+    await run();
+    const resumed = await state(legacy.id);
+    assert.equal(resumed.status, 'SENT');
+    assert.equal(resumed.recipientCount, 1501);
+    assert.equal(
+      await db.notification.count({ where: { campaignId: legacy.id, userId: users[0].id } }),
+      1 - deleted,
+    );
+    assert.equal(
+      await db.notification.count({ where: { campaignId: legacy.id, userId: { in: changedIds } } }),
+      3,
+    );
+    const keys = await db.notification.findMany({
+      where: { campaignId: legacy.id },
+      select: { userId: true, eventKey: true },
+    });
+    assert.equal(
+      keys.filter((row) => row.eventKey === prefix + row.userId).length,
+      users.length - deleted,
+    );
+    assert.equal(enqueued.length, priorPushes + users.length - storedThrough);
+    assert.equal(new Set(enqueued).size, enqueued.length);
+  }
 }

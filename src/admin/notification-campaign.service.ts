@@ -295,10 +295,12 @@ export class NotificationCampaignService {
       });
       if (!campaign) return;
       if (snapshot.status === 'SENDING') {
-        // 旧执行器可能已写入一批，但未写回进度。只在续租时查当前活动游标之后的实存记录。
-        // 先在数据库中核对完整事件键，再限制页长，错误关联不能挤占有效的最后一行。
-        const confirmed = await tx.$queryRaw<Array<{ userId: string }>>(Prisma.sql`
-          SELECT n.user_id AS "userId"
+        // 旧执行器连续中断且受众变化时，待确认记录可超过一批。更早的队列版甚至没有批次游标。
+        // 仅在续租时按活动索引汇总游标之后的有效事件。计数和末位编号取自同一快照，不重算已确认人数。
+        const [confirmed] = await tx.$queryRaw<
+          Array<{ userId: string | null; total: number }>
+        >(Prisma.sql`
+          SELECT MAX(n.user_id) AS "userId", COUNT(*)::int AS total
           FROM notifications n
           WHERE n.campaign_id = ${campaign.id}
             AND n.type = 'system'
@@ -306,14 +308,12 @@ export class NotificationCampaignService {
             AND n.moment_id IS NULL AND n.moment_comment_id IS NULL
             AND n.event_key = 'campaign:' || n.campaign_id || ':' || n.user_id
             ${campaign.dispatchCursor ? Prisma.sql`AND n.user_id > ${campaign.dispatchCursor}` : Prisma.empty}
-          ORDER BY n.user_id ASC
-          LIMIT ${DISPATCH_BATCH_SIZE}
         `);
-        const last = confirmed.at(-1)?.userId;
+        const last = confirmed?.userId;
         if (last) {
           await tx.systemNotificationCampaign.update({
             where: { id: campaign.id },
-            data: { dispatchCursor: last, recipientCount: { increment: confirmed.length } },
+            data: { dispatchCursor: last, recipientCount: { increment: confirmed.total } },
           });
           campaign.dispatchCursor = last;
         }

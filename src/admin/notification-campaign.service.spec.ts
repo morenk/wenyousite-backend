@@ -60,7 +60,7 @@ describe('NotificationCampaignService', () => {
       title: '公开帖',
       ownerId: 'owner',
     });
-    prisma.$queryRaw.mockResolvedValue([]);
+    prisma.$queryRaw.mockResolvedValue([{ userId: null, total: 0 }]);
     prisma.notification.createManyAndReturn.mockResolvedValue(stored);
     const db = prisma as unknown as PrismaService;
     const eligibility = new NotificationEligibilityService(db, {} as ThreadAccessService);
@@ -168,20 +168,37 @@ describe('NotificationCampaignService', () => {
     expect(pushes.enqueue).not.toHaveBeenCalled();
   });
 
-  it('续租只接收未确认页上匹配收件人的原始活动事件，不重投旧消息', async () => {
-    prisma.$queryRaw.mockResolvedValue([{ userId: 'user-501' }]);
-    prisma.user.findMany.mockResolvedValue([]);
-    await service.dispatchDueCampaigns();
-    expect(prisma.$queryRaw).toHaveBeenCalledTimes(1);
-    expect(prisma.$queryRaw.mock.calls[0][0].values).toEqual([campaign.id, 'user-500', 500]);
-    expect(campaigns.update).toHaveBeenCalledWith({
-      where: { id: campaign.id },
-      data: { dispatchCursor: 'user-501', recipientCount: { increment: 1 } },
-    });
-    expect(prisma.user.findMany.mock.calls[0][0].where.id).toEqual({ gt: 'user-501' });
-    expect(prisma.notification.createManyAndReturn).not.toHaveBeenCalled();
-    expect(pushes.enqueue).not.toHaveBeenCalled();
-  });
+  it.each([
+    { attempts: 1, cursor: 'user-500', total: 1, last: 'user-501' },
+    { attempts: 2, cursor: 'user-500', total: 503, last: 'user-1003' },
+    { attempts: 0, cursor: null, total: 1000, last: 'user-1000' },
+  ])(
+    '兼容旧执行器已领取 $attempts 次，恢复全部 $total 条实存记录',
+    async ({ attempts, cursor, total, last }) => {
+      campaigns.findMany.mockResolvedValue([{ ...snapshot, dispatchAttempts: attempts }]);
+      campaigns.updateManyAndReturn.mockResolvedValue([
+        {
+          ...campaign,
+          dispatchAttempts: attempts + 1,
+          dispatchCursor: cursor,
+        },
+      ]);
+      prisma.$queryRaw.mockResolvedValue([{ userId: last, total }]);
+      prisma.user.findMany.mockResolvedValue([]);
+      await service.dispatchDueCampaigns();
+      expect(prisma.$queryRaw).toHaveBeenCalledTimes(1);
+      expect(prisma.$queryRaw.mock.calls[0][0].values).toEqual(
+        cursor ? [campaign.id, cursor] : [campaign.id],
+      );
+      expect(campaigns.update).toHaveBeenCalledWith({
+        where: { id: campaign.id },
+        data: { dispatchCursor: last, recipientCount: { increment: total } },
+      });
+      expect(prisma.user.findMany.mock.calls[0][0].where.id).toEqual({ gt: last });
+      expect(prisma.notification.createManyAndReturn).not.toHaveBeenCalled();
+      expect(pushes.enqueue).not.toHaveBeenCalled();
+    },
+  );
 
   it('新计划不查询旧收件箱，末批进度与发送终态一起提交', async () => {
     campaigns.findMany.mockResolvedValue([
