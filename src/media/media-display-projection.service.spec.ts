@@ -81,12 +81,90 @@ describe('授权响应完整展示投影', () => {
     const result = await service.project({ id: 't', coverMedia: { url, animated: null, posterUrl: null } });
     expect(result).toMatchObject({ coverMedia: { display, animated: true, posterUrl: null } });
   });
+  it('纯头像只读头像绑定，不为纯文字正文、代码里的图片或无关封面查账本', async () => {
+    prisma.media.findMany.mockResolvedValue([{ id: 'm', url, displayAsset: display, avatarUser: { id: 'u' } }]);
+    const projected = await service.project({
+      author: { id: 'u', username: '用户', avatar: url },
+      posts: [
+        { id: 'p', kind: 'FLOOR', content: '正文' },
+        { id: 'r', kind: 'FLOOR', content: '`![](' + url + ')`' },
+      ],
+    });
+    expect(projected).toMatchObject({
+      author: { avatarDisplay: display }, posts: [{ mediaDisplays: [] }, { mediaDisplays: [] }],
+    });
+    const select = prisma.media.findMany.mock.calls[0][0].select;
+    expect(select.avatarUser).toEqual({ select: { id: true } });
+    for (const name of ['profileCoverUser', 'profileCoverMobileUser', 'postAttachments', 'draftAttachments']) {
+      expect(select[name]).toBeFalsy();
+    }
+    expect(prisma.stickerAsset.findMany).not.toHaveBeenCalled();
+  });
+
+  it('不同批次只读取自身所需的绑定，同一批中的多个用途仍分别校验', async () => {
+    const avatars = Array.from({ length: 200 }, (_, i) => ({
+      id: 'u' + i, username: '用户' + i, avatar: 'https://cdn.test/' + i + '.gif',
+    }));
+    prisma.media.findMany.mockResolvedValueOnce([]).mockResolvedValueOnce([
+      media({ profileCoverMobileUser: { id: 'u' } }),
+    ]);
+    const value = await service.project({
+      avatars,
+      user: { id: 'u', username: '用户', profileCover: { mobile: { url } } },
+      another: { id: 'v', username: '其他用户', profileCover: { url } },
+      item: { id: 'p', kind: 'BODY', content: '![](' + url + ')' },
+    });
+    expect(value).toMatchObject({
+      user: { profileCover: { mobile: { display } } }, another: { profileCover: { display: null } },
+      item: { mediaDisplays: [{ sourceUrl: url, display }] },
+    });
+    const [first, second] = prisma.media.findMany.mock.calls.map(([q]) => q);
+    expect(first.where.url.in).toHaveLength(200);
+    expect(first.select.postAttachments).toBeFalsy();
+    expect(second.where.url.in).toEqual([url]);
+    expect(second.select.avatarUser).toBeFalsy();
+    expect(second.select.profileCoverMobileUser).toBeTruthy();
+    expect(second.select.postAttachments.where.post.deletedAt).toBeNull();
+    expect(second.select.postAttachments.select.post).toBeFalsy();
+    expect(prisma.stickerAsset.findMany).not.toHaveBeenCalled();
+  });
+
+  it('表情只补查带资产 ID 且没有存活媒体的 URL，冲突、伪造与普通图片均不能借用', async () => {
+    const sticker = 'https://cdn.test/sticker.webp';
+    const id = 'cm00000000000000000000000';
+    prisma.media.findMany.mockResolvedValue([media(), media({ id: 'collision' })]);
+    prisma.stickerAsset.findMany.mockResolvedValue([{ id, url: sticker, displayAsset: display }]);
+    const result = await service.project({
+      asset: { id, url },
+      sticker: { id: 'wrong-id', url: sticker },
+      posts: [
+        { id: 'p', kind: 'BODY', content: '![](' + sticker + ' "wenyousite-sticker:v1:' + id + '")' },
+        { id: 'r', kind: 'FLOOR', content: '![](' + sticker + ') ![](https://cdn.test/ordinary.gif)' },
+      ],
+    });
+    expect(prisma.stickerAsset.findMany).toHaveBeenCalledTimes(1);
+    expect(prisma.stickerAsset.findMany.mock.calls[0][0].where.url.in).toEqual([sticker]);
+    expect(result).toMatchObject({
+      asset: { display: null }, sticker: { display: null },
+      posts: [{ mediaDisplays: [{ sourceUrl: sticker, display }] }, { mediaDisplays: [] }],
+    });
+  });
+
+  it('表情查询失败不会留下跨请求的命中或缺失结果', async () => {
+    prisma.media.findMany.mockResolvedValue([]);
+    prisma.stickerAsset.findMany.mockRejectedValueOnce(new Error('unavailable'))
+      .mockResolvedValueOnce([{ id: 's', url, displayAsset: display }]);
+    await expect(service.project({ sticker: { id: 's', url } })).rejects.toThrow('unavailable');
+    await expect(service.project({ sticker: { id: 's', url } })).resolves.toMatchObject({ sticker: { display } });
+  });
+
   it('所有查询固定分块并过滤完成状态与删除领取，巨大正文不形成查询', async () => {
     prisma.media.findMany.mockResolvedValue([]);
     await service.project({ id: 'p', threadId: 't', content: 'x'.repeat(1_000_001) });
     expect(prisma.media.findMany).not.toHaveBeenCalled();
     await service.project({ id: 'p', threadId: 't', content: Array.from({ length: 2100 }, (_, i) => `![x](https://cdn.test/${i}.gif)`).join('\n') });
     expect(prisma.media.findMany).toHaveBeenCalledTimes(10);
+    expect(prisma.stickerAsset.findMany).not.toHaveBeenCalled();
     for (const [query] of prisma.media.findMany.mock.calls) {
       expect(query.where).toMatchObject({ status: 'COMPLETED', deletionClaimedAt: null });
       expect(query.where.url.in.length).toBeLessThanOrEqual(200);
