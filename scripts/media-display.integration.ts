@@ -31,7 +31,13 @@ async function main() {
   const ownerUrl = new URL(base); ownerUrl.pathname = '/' + database;
   const owner = new PrismaClient({ datasourceUrl: ownerUrl.toString() });
   const appUrl = new URL(ownerUrl); appUrl.username = role; appUrl.password = password;
-  const app = new PrismaClient({ datasourceUrl: appUrl.toString() });
+  const app = new PrismaClient({
+    datasourceUrl: appUrl.toString(), log: [{ emit: 'event', level: 'query' }],
+  });
+  let reads = 0;
+  app.$on('query', ({ query }) => {
+    if (query.startsWith('SELECT ') && query.includes(' FROM ')) reads++;
+  });
   let databaseCreated = false;
   let roleCreated = false;
   try {
@@ -120,7 +126,7 @@ async function main() {
 
     const rollback = await create('rollback', 'COMPLETED');
     await assert.rejects(app.$transaction(async (tx) => {
-      await tx.media.update({ where: { id: rollback.id }, data: { displayAsset: display, displayStatus: 'READY' } });
+      await tx.media.update({ where: { id: rollback.id }, data: { displayAsset: { ...display }, displayStatus: 'READY' } });
       throw new Error('expected rollback');
     }));
     assert.equal((await app.media.findUniqueOrThrow({ where: { id: rollback.id } })).displayAsset, null);
@@ -130,6 +136,33 @@ async function main() {
     assert.equal(projected.mediaDisplays.length, 1);
     const unbound = await new MediaDisplayProjectionService(prisma).project({ ...draft, id: 'not-bound' }) as typeof draft & { mediaDisplays: unknown[] };
     assert.equal(unbound.mediaDisplays.length, 0);
+    const projection = new MediaDisplayProjectionService(prisma);
+    const avatar = await app.media.create({ data: {
+      userId: user.id, key: 'media/avatar.gif', url: storage.publicUrl('media/avatar.gif'),
+      status: 'COMPLETED', purpose: 'AVATAR', displayAsset: { ...display },
+    } });
+    await app.user.update({ where: { id: user.id }, data: { avatarMediaId: avatar.id } });
+    const summary = { id: user.id, username: user.username, avatar: avatar.url };
+    reads = 0;
+    assert.deepEqual(await projection.project({ ...summary }), { ...summary, avatarDisplay: display });
+    assert(reads <= 2, '纯头像只应读取媒体与用户绑定');
+
+    const thread = await app.thread.create({ data: { ownerId: user.id, published: true } });
+    const sub = await app.subthread.create({ data: { threadId: thread.id, title: '媒体投影' } });
+    const post = await app.post.create({ data: {
+      authorId: user.id, threadId: thread.id, subthreadId: sub.id, kind: 'BODY', content: draft.content,
+    } });
+    await app.postMedia.create({ data: { postId: post.id, mediaId: first.id, sortOrder: 0 } });
+    const body = { id: post.id, kind: post.kind, content: post.content };
+    reads = 0;
+    assert.deepEqual(await projection.project({ ...body }),
+      { ...body, mediaDisplays: [{ sourceUrl: first.url, display }] });
+    assert(reads <= 2, '无封面时正文不回查主题或无关绑定');
+    const cover = { id: thread.id, coverMedia: { url: first.url } };
+    assert.deepEqual(await projection.project(cover),
+      { id: thread.id, coverMedia: { url: first.url, display, animated: display.animated } });
+    await app.post.update({ where: { id: post.id }, data: { deletedAt: new Date() } });
+    assert.deepEqual(await projection.project({ ...body }), { ...body, mediaDisplays: [] });
     // 旧消费者只读来源字段依然成立；回滚旧应用无需回滚新增可空列。
     assert.equal((await app.media.findUniqueOrThrow({ where: { id: first.id }, select: { url: true } })).url, first.url);
     await assert.rejects(app.$executeRawUnsafe('CREATE TABLE forbidden_owner_operation (id integer)'));

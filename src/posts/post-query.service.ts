@@ -274,28 +274,21 @@ export class PostQueryService {
     ownerId: string;
     where: Prisma.PostWhereInput;
   }) {
-    const rows = await this.prisma.post.findMany({
-      where,
-      distinct: ['authorId'],
-      select: { authorId: true, author: { select: authorSelect } },
+    // 让数据库按可见发言筛账号，长讨论不再把每次发言都读回后去重。
+    const authors = await this.prisma.user.findMany({
+      where: { posts: { some: where } },
+      select: {
+        ...authorSelect,
+        threads: { where: { threadId }, select: { role: true, playerMarked: true } },
+      },
     });
-    if (rows.length === 0) return [];
-
-    const authorIds = [...new Set(rows.map((row) => row.authorId))];
-    const members = await this.prisma.threadMember.findMany({
-      where: { threadId, userId: { in: authorIds } },
-      select: { userId: true, role: true, playerMarked: true },
-    });
-    const memberByUserId = new Map(members.map((member) => [member.userId, member]));
     const rank = { OWNER: 0, COLLABORATOR: 1, PARTICIPANT: 2 } as const;
-
-    return rows
-      .map((row) => {
-        const member = memberByUserId.get(row.authorId);
-        const role = row.authorId === ownerId ? 'OWNER' : member?.role ?? 'PARTICIPANT';
+    return authors
+      .map(({ threads, ...author }) => {
+        const member = threads[0];
         return {
-          ...row.author,
-          role,
+          ...author,
+          role: author.id === ownerId ? 'OWNER' as const : member?.role ?? 'PARTICIPANT',
           playerMarked: member?.playerMarked ?? false,
         };
       })

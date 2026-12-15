@@ -104,13 +104,16 @@ export class DiscussionWindowService {
           }
           target = { id: row.id, number: row[field]! };
         }
+        const numberSelect =
+          scope === 'floors' ? { floorNumber: true as const } : { replyNumber: true as const };
         const stats = await tx.post.aggregate({
           where,
           _count: true,
-          _max: { floorNumber: true, replyNumber: true },
+          _min: numberSelect,
+          _max: numberSelect,
         });
         const maximum = query.authorId
-          ? await tx.post.aggregate({ where: base, _max: { floorNumber: true, replyNumber: true } })
+          ? await tx.post.aggregate({ where: base, _max: numberSelect })
           : stats;
         const numberWhere = (
           number: number,
@@ -165,16 +168,13 @@ export class DiscussionWindowService {
         }
         const first = rows[0]?.[field];
         const last = rows.at(-1)?.[field];
+        // 同一快照下直接使用筛选结果的边界；展示用 maxNumber 不受作者筛选影响。
+        const low = stats._min[field];
+        const high = stats._max[field];
         const hasBefore =
-          first != null &&
-          Boolean(
-            await tx.post.findFirst({ where: numberWhere(first, 'before'), select: { id: true } }),
-          );
+          first != null && (ascending ? low != null && low < first : high != null && high > first);
         const hasAfter =
-          last != null &&
-          Boolean(
-            await tx.post.findFirst({ where: numberWhere(last, 'after'), select: { id: true } }),
-          );
+          last != null && (ascending ? high != null && high > last : low != null && low < last);
         const pinned =
           scope === 'floors' && !target && !cursor
             ? await tx.post.findMany({
@@ -227,10 +227,17 @@ export class DiscussionWindowService {
               })
             : [];
           const countById = new Map(counts.map((row) => [row.parentPostId, row._count]));
+          const repliesByParent = new Map<string, typeof replies>();
+          for (const reply of replies) {
+            if (reply.parentPostId == null) continue;
+            const group = repliesByParent.get(reply.parentPostId);
+            if (group) group.push(reply);
+            else repliesByParent.set(reply.parentPostId, [reply]);
+          }
           return posts.map((row) => ({
             _count: { replies: countById.get(row.id) ?? 0 },
             ...row,
-            replies: replies.filter((reply) => reply.parentPostId === row.id),
+            replies: repliesByParent.get(row.id) ?? [],
           }));
         };
         const decorated = await decorate([...rows, ...pinned]);
