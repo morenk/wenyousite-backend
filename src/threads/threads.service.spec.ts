@@ -111,8 +111,8 @@ const mockRedis = {
   zadd: jest.fn().mockResolvedValue(1),
   zrem: jest.fn().mockResolvedValue(1),
   zrevrange: jest.fn().mockResolvedValue([]),
-  zcard: jest.fn().mockResolvedValue(100),
 };
+const mockRanking = { ensureReady: jest.fn() };
 const mockCache = {
   buildKey: jest.fn((...parts: string[]) => parts.join(':')),
   get: jest.fn().mockResolvedValue(undefined),
@@ -134,7 +134,7 @@ describe('ThreadsService', () => {
         { provide: MentionsService, useValue: { lockContentInteraction: jest.fn().mockResolvedValue(undefined) } },
         ThreadsService,
         ThreadQueryService,
-        { provide: ThreadRankingService, useValue: { ensureReady: jest.fn().mockResolvedValue(undefined) } },
+        { provide: ThreadRankingService, useValue: mockRanking },
         ThreadCreateIdempotencyService,
         ThreadReactionService,
         ThreadInviteService,
@@ -460,7 +460,7 @@ describe('ThreadsService', () => {
       });
 
       beforeEach(() => {
-        mockRedis.zcard.mockResolvedValue(137);
+        mockRanking.ensureReady.mockResolvedValue({ size: 137, revision: 'v1' });
         mockRedis.zrevrange.mockReset();
         mockRedis.zrevrange.mockResolvedValue([]);
         mockPrisma.thread.findMany.mockReset();
@@ -468,24 +468,24 @@ describe('ThreadsService', () => {
         mockPrisma.threadMember.groupBy.mockResolvedValue([]);
       });
 
-      it('ZSET 前缀 + 可见帖累进切片，相邻页不重复', async () => {
-        // 模拟：ZSET 前缀（混合分类），SQL 过滤后仅 3 篇 RPG 可见，且分散在 ZSET 中
-        const rpgIds = ['r1', 'r2', 'r3'];
-        mockRedis.zrevrange.mockResolvedValue([
-          ...rpgIds,
-          'x1',
-          'x2',
-          'x3',
-          'x4',
-          'x5',
-          'x6',
-          'x7',
-        ]);
-        mockPrisma.thread.findMany.mockResolvedValue([
-          mkThread('r1'),
-          mkThread('r2'),
-          mkThread('r3'),
-        ]);
+      function mockRankedRows(order: string[], visible = order, withdrawn: string[] = []) {
+        const matches = new Set(visible);
+        const removed = new Set(withdrawn);
+        let changed = false;
+        mockRanking.ensureReady.mockResolvedValue({ size: order.length, revision: 'v1' });
+        mockRedis.zrevrange.mockImplementation((_key, start, stop) => order.slice(start, stop + 1));
+        mockPrisma.thread.findMany.mockImplementation(({ where, select }) => {
+          const ids: string[] = where.id.in;
+          if (!select) changed = true;
+          return ids
+            .filter((id) => matches.has(id) && (!changed || !removed.has(id)))
+            .reverse()
+            .map((id) => select ? { id } : mkThread(id));
+        });
+      }
+
+      it('按可见帖累进切片，数据库乱序不影响榜单次序和相邻页去重', async () => {
+        mockRankedRows(['r1', 'x1', 'r2', 'x2', 'x3', 'r3'], ['r1', 'r2', 'r3']);
 
         // 第 1 页：consumed=0，切片前 2 个
         const page1 = await service.findAll({
@@ -514,8 +514,9 @@ describe('ThreadsService', () => {
       });
 
       it('推荐排序同样返回默认主贴封面', async () => {
+        mockRanking.ensureReady.mockResolvedValue({ size: 1, revision: 'v1' });
         mockRedis.zrevrange.mockResolvedValue(['r1']);
-        mockPrisma.thread.findMany.mockResolvedValue([
+        mockPrisma.thread.findMany.mockResolvedValueOnce([
           {
             ...mkThread('r1'),
             defaultSubthread: {
@@ -531,15 +532,26 @@ describe('ThreadsService', () => {
         expect(page.items[0].coverImages).toEqual(['https://cdn.example.com/cover.jpg']);
       });
 
-      it('过滤损耗大时扩大前缀扫描直至取够可见帖', async () => {
-        const rpgIds = ['r1', 'r2', 'r3'];
-        // 第一次前缀只含 1 篇 RPG（不够 consumed+take），第二次扩大后含 3 篇
-        mockRedis.zrevrange
-          .mockResolvedValueOnce(['r1', 'x1', 'x2', 'x3', 'x4', 'x5', 'x6', 'x7', 'x8', 'x9'])
-          .mockResolvedValueOnce([...rpgIds, 'x1', 'x2', 'x3', 'x4', 'x5', 'x6', 'x7']);
-        mockPrisma.thread.findMany
-          .mockResolvedValueOnce([mkThread('r1')])
-          .mockResolvedValueOnce([mkThread('r1'), mkThread('r2'), mkThread('r3')]);
+      it('整榜不超过一页时一次查询完成筛选，并保留榜单顺序', async () => {
+        const ids = ['b', 'hidden', 'a', 'c'];
+        mockRankedRows(ids, ['b', 'a', 'c']);
+        const page = await service.findAll({ sort: 'recommended', limit: ids.length });
+        expect(page.items.map((item) => item.id)).toEqual(['b', 'a', 'c']);
+        expect(page.pagination).toEqual({ hasMore: false, cursor: null });
+        expect(mockRedis.zrevrange).toHaveBeenCalledWith(expect.any(String), 0, ids.length - 1);
+        expect(mockPrisma.thread.findMany).toHaveBeenCalledTimes(1);
+        expect(mockPrisma.thread.findMany).toHaveBeenCalledWith({
+          where: {
+            id: { in: ids }, deletedAt: null, published: true, visibility: 'PUBLIC',
+            owner: { deletedAt: null },
+          },
+          include: expect.any(Object),
+        });
+      });
+
+      it('过滤损耗大时只扫描未读区间，直至取够可见帖', async () => {
+        const hidden = Array.from({ length: 9 }, (_, i) => 'x' + i);
+        mockRankedRows(['r1', ...hidden, 'r2', 'r3'], ['r1', 'r2', 'r3']);
 
         const page = await service.findAll({
           sort: 'recommended',
@@ -551,23 +563,187 @@ describe('ThreadsService', () => {
         expect(page.pagination.cursor).toBe('2');
       });
 
-      it('前缀恰好填满一页时继续探测下一条可见结果', async () => {
-        const visible = Array.from({ length: 21 }, (_, index) => `r${index + 1}`);
-        mockRedis.zcard.mockResolvedValue(101);
-        mockRedis.zrevrange
-          .mockResolvedValueOnce(visible.slice(0, 20))
-          .mockResolvedValueOnce(visible);
-        mockPrisma.thread.findMany
-          .mockResolvedValueOnce(visible.slice(0, 20).map(mkThread))
-          .mockResolvedValueOnce(visible.map(mkThread));
+      it('恰好填满一页时先探测下一条可见结果，再装载卡片', async () => {
+        const visible = Array.from({ length: 21 }, (_, i) => 'r' + i);
+        const hidden = Array.from({ length: 80 }, (_, i) => 'x' + i);
+        mockRankedRows([...visible.slice(0, 20), ...hidden, visible[20]], visible);
         const page = await service.findAll({ sort: 'recommended', limit: 20 });
         expect(page.items).toHaveLength(20);
         expect(page.pagination).toEqual({ hasMore: true, cursor: '20' });
         expect(mockRedis.zrevrange).toHaveBeenCalledTimes(2);
+        expect(mockPrisma.thread.findMany.mock.calls.map(([query]) =>
+          query.include ? 'cards' : 'ids',
+        )).toEqual(['ids', 'ids', 'cards']);
+      });
+
+      it.each([
+        { size: 100, stride: 1, consumed: 0 },
+        { size: 1100, stride: 1, consumed: 1000 },
+        { size: 10000, stride: 16, consumed: 200 },
+        { size: 10000, stride: 1, consumed: 8048 },
+      ])('按批筛选 $size 个候选，间隔 $stride、偏移 $consumed 只装载本页', async ({
+        size, stride, consumed,
+      }) => {
+        const maxBatchSize = 2048;
+        const ids = Array.from({ length: size }, (_, i) => 'r' + i);
+        const visible = ids.filter((_, i) => i % stride === 0);
+        mockRankedRows(ids, visible);
+
+        const page = await service.findAll({
+          sort: 'recommended', cursor: consumed ? String(consumed) : undefined,
+        });
+        const expected = visible.slice(consumed, consumed + 20);
+        expect(page.items.map((item) => item.id)).toEqual(expected);
+        expect(page.pagination).toEqual({ hasMore: true, cursor: String(consumed + 20) });
+        expect(mockRanking.ensureReady).toHaveBeenCalledTimes(mockRedis.zrevrange.mock.calls.length > 1 ? 2 : 1);
+        const queries = mockPrisma.thread.findMany.mock.calls.map(([q]) => q);
+        const probes = queries.filter((q) => q.select);
+        const cards = queries.filter((q) => q.include);
+        expect(cards.map((q) => q.where.id.in)).toEqual([expected]);
+        expect(mockPrisma.threadMember.groupBy.mock.calls[0][0].where.threadId.in).toEqual(expected);
+        let offset = 0;
+        for (const [i, [, start, stop]] of mockRedis.zrevrange.mock.calls.entries()) {
+          expect(start).toBe(offset);
+          expect(stop - start + 1).toBeLessThanOrEqual(maxBatchSize);
+          expect(probes[i].select).toEqual({ id: true });
+          expect(probes[i].where.id.in).toEqual(ids.slice(start, stop + 1));
+          offset = stop + 1;
+        }
+        expect(probes.length).toBe(mockRedis.zrevrange.mock.calls.length);
+        expect(offset).toBeLessThanOrEqual((consumed + 20) * stride + maxBatchSize);
+      });
+
+      it('同长度换榜时重新计算偏移，跨段重复的 ID 不会进入同一页', async () => {
+        const hidden = Array.from({ length: 9 }, (_, i) => 'x' + i);
+        const ids = ['seen', 'a', ...hidden, 'b', 'c', 'd'];
+        mockRankedRows(ids, ['seen', 'a', 'b', 'c', 'd']);
+        mockRedis.zrevrange.mockImplementationOnce(() => {
+          const first = ids.slice(0, 11);
+          ids.splice(0, ids.length, ...hidden, 'seen', 'd', 'a', 'b', 'c');
+          mockRanking.ensureReady.mockResolvedValue({ size: ids.length, revision: 'v2' });
+          return first;
+        });
+        const page = await service.findAll({ limit: 2, cursor: '1' });
+        expect(page.items.map((item) => item.id)).toEqual(['d', 'a']);
+        expect(page.pagination).toEqual({ cursor: '3', hasMore: true });
+        expect(mockPrisma.thread.findMany.mock.calls.filter(([q]) => q.include)).toHaveLength(1);
+      });
+
+      it('读取首段前扩榜时，旧长度不能把新榜首误判成终页', async () => {
+        mockRankedRows(['b', 'a']);
+        mockRanking.ensureReady.mockResolvedValueOnce({ size: 1, revision: 'v0' });
+        const result = await service.findAll({ limit: 1 });
+        expect(result.items.map(({ id }) => id)).toEqual(['b']);
+        expect(result.pagination).toEqual({ hasMore: true, cursor: '1' });
+        expect(mockCache.set).toHaveBeenCalledTimes(1);
+      });
+
+      it('持续换榜时有限重试，不缓存拼接结果', async () => {
+        const ids = ['x0', 'x1', 'x2', 'x3', 'x4', 'a'];
+        mockRankedRows(ids, ['a']);
+        let version = 0;
+        mockRanking.ensureReady.mockImplementation(() => ({ size: ids.length, revision: String(version++) }));
+        await expect(service.findAll({ limit: 1 })).rejects.toMatchObject({ status: 503 });
+        expect(mockRedis.zrevrange.mock.calls.length).toBeLessThanOrEqual(6);
+        expect(mockCache.set).not.toHaveBeenCalled();
+      });
+
+      it('跨段读取时榜首被移除，不能漏掉前移到上一段的唯一可见帖', async () => {
+        const ids = ['h0', 'h1', 'h2', 'h3', 'h4', 'a'];
+        mockRankedRows(ids, ['a']);
+        mockRedis.zrevrange.mockImplementationOnce(() => {
+          const first = ids.slice(0, 5);
+          ids.shift();
+          mockRanking.ensureReady.mockResolvedValue({ size: ids.length, revision: 'v1' });
+          return first;
+        });
+
+        const page = await service.findAll({ limit: 1, category: 'RPG' });
+        expect(page.items.map(({ id }) => id)).toEqual(['a']);
+        expect(page.pagination).toEqual({ hasMore: false, cursor: null });
+      });
+
+      it('一批同作者主题同时失效时，补缺不逐条查询', async () => {
+        const ids = ['a', ...Array.from({ length: 9 }, (_, i) => 'gone' + i), 'b', 'c'];
+        mockRankedRows(ids);
+        let changed = false;
+        mockPrisma.thread.findMany.mockImplementation(({ where, select }) => {
+          if (!select) changed = true;
+          return (where.id.in as string[])
+            .filter((id) => !changed || !id.startsWith('gone'))
+            .map((id) => select ? { id } : mkThread(id));
+        });
+
+        const page = await service.findAll({ limit: 2 }, 'viewer');
+        expect(page.items.map(({ id }) => id)).toEqual(['a', 'b']);
+        expect(page.pagination).toEqual({ hasMore: true, cursor: '2' });
+        expect(mockPrisma.thread.findMany.mock.calls.filter(([q]) => q.include).length).toBeLessThanOrEqual(2);
+      });
+
+      it('回表重验全部筛选条件，下架主题由后序可见帖补足，私有结果不缓存', async () => {
+        const ids = ['a', 'b', 'c', 'd'];
+        mockRankedRows(ids, ids, ['a']);
+        const page = await service.findAll({
+          sort: 'recommended',
+          limit: 2,
+          filter: 'playing',
+          category: 'RPG',
+          status: 'CLOSED',
+          tag: 'ignored',
+          tagId: 'tag-id',
+        }, 'viewer');
+        expect(page.items.map((item) => item.id)).toEqual(['b', 'c']);
+        expect(page.pagination).toEqual({ cursor: '2', hasMore: true });
+        expect(mockPrisma.thread.findMany.mock.calls.map(([q]) => q.where.id.in))
+          .toEqual([ids, ['a', 'b'], ids, ['c']]);
+        for (const [q] of mockPrisma.thread.findMany.mock.calls) {
+          expect(q.where).toEqual({
+            id: { in: expect.any(Array) },
+            published: true,
+            deletedAt: null,
+            owner: {
+              deletedAt: null,
+              userBlocks: { none: { blockedId: 'viewer' } },
+              blockedBy: { none: { blockerId: 'viewer' } },
+            },
+            members: { some: { userId: 'viewer', playerMarked: true } },
+            category: 'RPG',
+            status: 'CLOSED',
+            topicTags: { some: { tagId: 'tag-id' } },
+          });
+        }
+        expect(mockCache.get).not.toHaveBeenCalled();
+        expect(mockCache.set).not.toHaveBeenCalled();
+      });
+
+      it('全部候选在回表前失效时返回终页，游标不原地循环', async () => {
+        const ids = ['seen', 'a', 'b', 'c'];
+        mockRankedRows(ids, ids, ids);
+        const page = await service.findAll({ sort: 'recommended', limit: 2, cursor: '1' });
+        expect(page).toMatchObject({ items: [], pagination: { hasMore: false, cursor: null } });
+        expect(mockPrisma.threadMember.groupBy).not.toHaveBeenCalled();
+      });
+
+      it('极大合法偏移直接越界，不构造大范围查询', async () => {
+        mockRankedRows(['a']);
+        const page = await service.findAll({ sort: 'recommended', cursor: String(Number.MAX_SAFE_INTEGER) });
+        expect(page).toMatchObject({ items: [], pagination: { hasMore: false, cursor: null } });
+        expect(mockRedis.zrevrange).not.toHaveBeenCalled();
+        expect(mockPrisma.thread.findMany).not.toHaveBeenCalled();
+      });
+
+      it('卡片回表失败不缓存部分结果，可以重试', async () => {
+        mockRankedRows(['a', 'b', 'hidden'], ['a', 'b']);
+        mockPrisma.thread.findMany.mockResolvedValueOnce([{ id: 'a' }, { id: 'b' }])
+          .mockRejectedValueOnce(new Error('projection unavailable'));
+        await expect(service.findAll({ sort: 'recommended', limit: 2 })).rejects.toThrow('projection unavailable');
+        expect(mockCache.set).not.toHaveBeenCalled();
+        const page = await service.findAll({ sort: 'recommended', limit: 2 });
+        expect(page.items.map((item) => item.id)).toEqual(['a', 'b']);
       });
 
       it('ZSET 为空时返回空页', async () => {
-        mockRedis.zcard.mockResolvedValue(0);
+        mockRanking.ensureReady.mockResolvedValue({ size: 0, revision: 'v1' });
         mockRedis.zrevrange.mockResolvedValue([]);
         const page = await service.findAll({ sort: 'recommended' });
         expect(page.items).toEqual([]);
@@ -645,7 +821,7 @@ describe('ThreadsService', () => {
         expect(page).toBeInstanceOf(PaginatedResult);
         expect(page.items).toEqual(cached.items);
         expect(page.pagination).toEqual(cached.pagination);
-        expect(mockRedis.zcard).not.toHaveBeenCalled();
+        expect(mockRanking.ensureReady).not.toHaveBeenCalled();
         expect(mockPrisma.thread.findMany).not.toHaveBeenCalled();
       });
 
@@ -654,10 +830,10 @@ describe('ThreadsService', () => {
           items: [mkThread('old-cached')],
           pagination: { cursor: null, hasMore: false },
         });
-        mockRedis.zcard.mockResolvedValue(0);
+        mockRanking.ensureReady.mockResolvedValue({ size: 0, revision: 'v1' });
         const page = await service.findAll({ sort: 'recommended' });
         expect(page.items).toEqual([]);
-        expect(mockRedis.zcard).toHaveBeenCalled();
+        expect(mockRanking.ensureReady).toHaveBeenCalled();
       });
 
       it('playing 筛选排除自己创建的帖', async () => {

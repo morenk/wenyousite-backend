@@ -23,6 +23,7 @@
     "private-invite-reuse.integration.ts",
     "profile-follow-counts.integration.ts",
     "thread-action-counts.integration.ts",
+    "thread-ranking.integration.ts",
     "post-edited-time.integration.ts",
     "mobile-releases.integration.ts",
     "app-downloads.integration.ts",
