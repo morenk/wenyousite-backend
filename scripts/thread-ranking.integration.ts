@@ -7,6 +7,8 @@ import { execFileSync } from 'node:child_process';
 import { PrismaClient } from '@prisma/client';
 import { createCache } from 'cache-manager';
 import { CacheService } from '../src/redis/cache.service';
+import { createCacheStore } from '../src/redis/redis-cache';
+import type { RedisConnectionOptions } from '../src/redis/redis-connection';
 import { ThreadQueryService } from '../src/threads/thread-query.service';
 import { ThreadAccessService } from '../src/access/thread-access.service';
 import { PostingPolicyService } from '../src/access/posting-policy.service';
@@ -15,6 +17,39 @@ import { PrismaService } from '../src/prisma/prisma.service';
 import { RedisService } from '../src/redis/redis.service';
 import { ThreadRankingService } from '../src/threads/thread-ranking.service';
 import { SMART_SCORE_ZSET, SMART_SCORE_READY } from '../src/threads/thread-smart-score';
+
+async function verifyCacheInvalidation(connection: Redis, options: RedisConnectionOptions, revision: string) {
+  const manager = createCache({ stores: [createCacheStore(options)] });
+  const cache = new CacheService(manager);
+  const id = randomUUID();
+  const list = cache.buildKey('threads', 'list', id);
+  const nested = list + '::page';
+  const detail = cache.buildKey('thread', id);
+  const other = 'other:' + list;
+  const set = list + ':set';
+  const unrelated = JSON.stringify({ value: id, expires: 1 });
+  const version = SMART_SCORE_READY + ':revision';
+  try {
+    // 同一 Redis 中已有非 JSON 榜单版本和其他业务数据，失效时不能反序列化或清理它们。
+    assert.equal(await connection.get(version), revision);
+    for (const key of [list, nested, detail]) await cache.set(key, { id }, 60_000);
+    assert.equal(await connection.exists(list, nested, detail), 3);
+    await connection.set(other, unrelated);
+    await connection.sadd(set, id);
+
+    await cache.delByPattern(list + '*');
+
+    assert.equal(await connection.exists(list, nested), 0, '换榜后应能删除所有匹配的字符串缓存');
+    assert.deepEqual(await cache.get(detail), { id });
+    assert.equal(await connection.sismember(set, id), 1);
+    assert.equal(await connection.get(other), unrelated);
+    assert.equal(await connection.get(version), revision);
+    assert.equal(await connection.get('e2e:ownership'), process.env.E2E_RUN_ID);
+  } finally {
+    await manager.disconnect();
+    await connection.del(list, nested, detail, other, set);
+  }
+}
 
 async function verifyRankedPages(
   db: PrismaClient,
@@ -106,7 +141,8 @@ async function main() {
   const testUrl = new URL(base); testUrl.pathname = `/${database}`;
   const admin = new PrismaClient({ datasourceUrl: adminUrl.toString() });
   const db = new PrismaClient({ datasourceUrl: testUrl.toString() });
-  const connection = new Redis({ host: redisHost, port: Number(process.env.REDIS_PORT), db: 0, password: process.env.REDIS_PASSWORD });
+  const options = { host: redisHost, port: Number(process.env.REDIS_PORT), db: 0, password: process.env.REDIS_PASSWORD };
+  const connection = new Redis(options);
   const redis = new RedisService(connection);
   const ranking = new ThreadRankingService(db as unknown as PrismaService, redis);
   let created = false;
@@ -138,6 +174,7 @@ async function main() {
     assert.equal(first.size, 5);
     assert(first.revision);
     assert.deepEqual(first, second);
+    await verifyCacheInvalidation(connection, options, first.revision);
     assert.deepEqual(await redis.zrevrange(SMART_SCORE_ZSET, 0, -1), ['active', 'tie-b', 'tie-a', 'popular', 'old']);
     assert.equal((await db.thread.findUniqueOrThrow({ where: { id: 'active' } })).viewCount, 9);
     await connection.del(SMART_SCORE_ZSET, SMART_SCORE_READY, `${SMART_SCORE_READY}:revision`, ...['active', 'popular', 'tie-a', 'tie-b', 'old'].map((id) => `thread:${id}:stats`));

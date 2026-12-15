@@ -1,6 +1,7 @@
 import { Injectable, Inject, Logger } from '@nestjs/common';
 import { CACHE_MANAGER } from '@nestjs/cache-manager';
 import { Cache } from 'cache-manager';
+import { cacheKeys } from './redis-cache';
 
 function cacheFailureReason(error: unknown): string {
   return error instanceof TypeError ? 'serialization_failed' : 'cache_unavailable';
@@ -87,9 +88,8 @@ export class CacheService {
       const matches = cacheKeyPattern(pattern);
       const allKeys = new Set<string>();
       for (const store of stores) {
-        if (!store.iterator) continue;
-        for await (const [key] of store.iterator(undefined)) {
-          if (typeof key === 'string' && matches.test(key)) allKeys.add(key);
+        for await (const key of cacheKeys(store)) {
+          if (matches.test(key)) allKeys.add(key);
         }
       }
       if (allKeys.size > 0) {
