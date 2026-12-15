@@ -8,7 +8,8 @@ import { PostQueryService } from './post-query.service';
 const prisma = {
   $queryRaw: jest.fn(),
   subthread: { findUnique: jest.fn() },
-  threadMember: { findMany: jest.fn(), findUnique: jest.fn() },
+  user: { findMany: jest.fn() },
+  threadMember: { findUnique: jest.fn() },
   post: { findFirst: jest.fn(), findMany: jest.fn(), findUnique: jest.fn() },
 };
 
@@ -27,7 +28,7 @@ describe('PostQueryService.findAllBySubthread', () => {
       thread: { ownerId: 'owner-user-id' },
     });
     prisma.post.findMany.mockResolvedValue([]);
-    prisma.threadMember.findMany.mockResolvedValue([]);
+    prisma.user.findMany.mockResolvedValue([]);
     prisma.$queryRaw.mockResolvedValue([]);
     threadAccess.assertAccessible.mockResolvedValue(undefined);
     service = new PostQueryService(
@@ -321,48 +322,39 @@ describe('PostQueryService.findAllBySubthread', () => {
     );
   });
 
-  it('主楼层作者候选包含当前子贴所有实际发言账号，普通读者也保留', async () => {
-    prisma.post.findMany.mockResolvedValueOnce([
+  const authorWithMembership = {
+    id: true, username: true, avatar: true, level: true, deletedAt: true,
+    threads: { where: { threadId: 'thread-1' }, select: { role: true, playerMarked: true } },
+  };
+
+  it('主楼层作者候选按账号筛选，楼主优先，无成员记录的发言者也保留', async () => {
+    prisma.user.findMany.mockResolvedValueOnce([
       {
-        authorId: 'player-user-id',
-        author: { id: 'player-user-id', username: '甲玩家', avatar: null, level: 2 },
+        id: 'player-user-id', username: '甲玩家', avatar: null, level: 2,
+        threads: [{ role: 'PARTICIPANT', playerMarked: true }],
       },
+      { id: 'participant-user-id', username: '普通参与者', avatar: null, level: 1, threads: [] },
+      { id: 'owner-user-id', username: '楼主', avatar: null, level: 3, threads: [] },
       {
-        authorId: 'participant-user-id',
-        author: { id: 'participant-user-id', username: '普通参与者', avatar: null, level: 1 },
+        id: 'collaborator-user-id', username: '协作者', avatar: null, level: 2,
+        threads: [{ role: 'COLLABORATOR', playerMarked: false }],
       },
-      {
-        authorId: 'owner-user-id',
-        author: { id: 'owner-user-id', username: '楼主', avatar: null, level: 3 },
-      },
-      {
-        authorId: 'collaborator-user-id',
-        author: { id: 'collaborator-user-id', username: '协作者', avatar: null, level: 2 },
-      },
-    ]);
-    prisma.threadMember.findMany.mockResolvedValue([
-      { userId: 'player-user-id', role: 'PARTICIPANT', playerMarked: true },
-      { userId: 'participant-user-id', role: 'PARTICIPANT', playerMarked: false },
-      { userId: 'collaborator-user-id', role: 'COLLABORATOR', playerMarked: false },
     ]);
 
     const result = await service.findFloorAuthors('subthread-1', 'viewer-user-id');
 
-    expect(prisma.post.findMany).toHaveBeenCalledWith({
+    expect(prisma.user.findMany).toHaveBeenCalledWith({
       where: {
-        subthreadId: 'subthread-1',
-        kind: 'FLOOR',
-        parentPostId: null,
-        ...visiblePostWhere('viewer-user-id'),
+        posts: { some: {
+          subthreadId: 'subthread-1',
+          kind: 'FLOOR',
+          parentPostId: null,
+          ...visiblePostWhere('viewer-user-id'),
+        } },
       },
-      distinct: ['authorId'],
-      select: {
-        authorId: true,
-        author: {
-          select: { id: true, username: true, avatar: true, level: true, deletedAt: true },
-        },
-      },
+      select: authorWithMembership,
     });
+    expect(prisma.post.findMany).not.toHaveBeenCalled();
     expect(result).toEqual([
       {
         id: 'owner-user-id',
@@ -404,28 +396,20 @@ describe('PostQueryService.findAllBySubthread', () => {
       thread: { ownerId: 'owner-user-id' },
       subthread: { deletedAt: null },
     });
-    prisma.post.findMany.mockResolvedValue([
+    prisma.user.findMany.mockResolvedValue([
       {
-        authorId: 'player-user-id',
-        author: { id: 'player-user-id', username: '当前楼玩家', avatar: null, level: 2 },
+        id: 'player-user-id', username: '当前楼玩家', avatar: null, level: 2,
+        threads: [{ role: 'PARTICIPANT', playerMarked: true }],
       },
-    ]);
-    prisma.threadMember.findMany.mockResolvedValue([
-      { userId: 'player-user-id', role: 'PARTICIPANT', playerMarked: true },
     ]);
 
     const result = await service.findReplyAuthors('floor-1', 'viewer-user-id');
 
-    expect(prisma.post.findMany).toHaveBeenCalledWith({
-      where: { parentPostId: 'floor-1', ...visiblePostWhere('viewer-user-id') },
-      distinct: ['authorId'],
-      select: {
-        authorId: true,
-        author: {
-          select: { id: true, username: true, avatar: true, level: true, deletedAt: true },
-        },
-      },
+    expect(prisma.user.findMany).toHaveBeenCalledWith({
+      where: { posts: { some: { parentPostId: 'floor-1', ...visiblePostWhere('viewer-user-id') } } },
+      select: authorWithMembership,
     });
+    expect(prisma.post.findMany).not.toHaveBeenCalled();
     expect(result).toEqual([
       {
         id: 'player-user-id',
@@ -436,6 +420,15 @@ describe('PostQueryService.findAllBySubthread', () => {
         playerMarked: true,
       },
     ]);
+  });
+
+  it('作者查询先检查父范围，拒绝时不加载账号；失败可重试', async () => {
+    threadAccess.assertAccessible.mockRejectedValueOnce(new Error('denied'));
+    await expect(service.findFloorAuthors('private', 'visitor')).rejects.toThrow('denied');
+    expect(prisma.user.findMany).not.toHaveBeenCalled();
+    prisma.user.findMany.mockRejectedValueOnce(new Error('unavailable'));
+    await expect(service.findFloorAuthors('subthread-1')).rejects.toThrow('unavailable');
+    await expect(service.findFloorAuthors('subthread-1')).resolves.toEqual([]);
   });
 
   it('消息深链指向存活回复时，若父楼层已删除也返回不存在', async () => {
