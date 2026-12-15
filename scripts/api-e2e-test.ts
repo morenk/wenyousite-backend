@@ -1207,8 +1207,10 @@ test(sCollaboration, '主题楼主互动、楼中楼订阅更新与直接回复�
   });
   assert(subscription.code === 0, '普通用户应可订阅楼主更新');
 
+  // 第 100 个 UTF-16 单元落在代理对中间，通知正文和 JSON 载荷都要能入库。
+  const replyPrefix = `E2E 楼主楼中楼更新 ${RUN_ID}`.padEnd(99, '文');
   const ownerSelfReply = await api.post(`/subthreads/${subthreadId}/posts`, {
-    content: `E2E 楼主楼中楼更新 ${RUN_ID}`,
+    content: `${replyPrefix}🎲后文`,
     parentPostId: postId,
     replyToPostId: postId,
     clientRequestId: crypto.randomUUID(),
@@ -1225,6 +1227,11 @@ test(sCollaboration, '主题楼主互动、楼中楼订阅更新与直接回复�
     '楼主楼中楼订阅通知',
   );
   assert(subscribedNotification.type === 'new_post', '订阅更新类型应为 new_post');
+  assert(
+    (subscribedNotification.payload as Record<string, unknown>).preview === `${replyPrefix}...` &&
+      subscribedNotification.content?.endsWith(`${replyPrefix}...`) === true,
+    '楼中楼订阅通知应在完整字符处截断',
+  );
   assert(
     (subscribedNotification.payload as Record<string, unknown>).action === 'new_reply',
     '订阅更新 action 应为 new_reply',
@@ -1246,8 +1253,9 @@ test(sCollaboration, '主题楼主互动、楼中楼订阅更新与直接回复�
     '订阅通知应精确指向新回复及其父楼层',
   );
 
+  const floorPrefix = `E2E 直接回复目标 ${RUN_ID}`.padEnd(99, '文');
   const peerFloor = await peerApi.post(`/subthreads/${subthreadId}/posts`, {
-    content: `E2E 直接回复目标 ${RUN_ID}`,
+    content: `${floorPrefix}𠮷后文`,
     clientRequestId: crypto.randomUUID(),
   });
   const ownerThreadReply = await waitForCondition(
@@ -1265,8 +1273,34 @@ test(sCollaboration, '主题楼主互动、楼中楼订阅更新与直接回复�
   assert(ownerThreadReply.type === 'reply', '他人主楼层对主题楼主应进入互动通知');
   assert(ownerThreadReplyPayload.action === 'reply', '主题楼主互动 action 应为 reply');
   assert(
+    ownerThreadReplyPayload.preview === `${floorPrefix}...` &&
+      ownerThreadReply.content?.endsWith(`${floorPrefix}...`) === true,
+    '楼主互动通知应在完整字符处截断',
+  );
+  assert(
     ownerThreadReplyPayload.replyTargetUserId === currentUserId,
     '主题楼主互动的回复目标应为楼主本人',
+  );
+  const eventKey = `post-created:${peerFloor.data.id}`;
+  const delivered = await waitForCondition(
+    () => e2ePrisma.domainOutbox.findFirst({ where: { eventKey, processedAt: { not: null } } }),
+    '楼主互动事件确认',
+  );
+  await e2ePrisma.domainOutbox.update({
+    where: { id: delivered.id },
+    data: { processedAt: null, availableAt: new Date() },
+  });
+  await waitForCondition(
+    () =>
+      e2ePrisma.domainOutbox.findFirst({
+        where: {
+          eventKey,
+          attempts: { gt: delivered.attempts },
+          processedAt: { not: null },
+          lastError: null,
+        },
+      }),
+    '楼主互动事件重放确认',
   );
   assert(
     (await e2ePrisma.notification.count({

@@ -2,6 +2,21 @@
 
 import { truncateMarkdown, truncateMarkdownToCompactPlainText } from './markdown-truncate';
 
+describe.each([truncateMarkdown, truncateMarkdownToCompactPlainText])('%p 的 Unicode 边界', (truncate) => {
+  it.each(['🎲', '𠮷'])('摘要上限落在 %s 中间时舍弃整个字符', (character) => {
+    const prefix = '文'.repeat(99);
+    expect(truncate(`**${prefix}${character}**后文`)).toBe(`${prefix}...`);
+  });
+
+  it('避开英文单词时保留上限内完整的双单元字符', () => {
+    expect(truncate('中文🎲word', 4, 2)).toBe('中文🎲...');
+  });
+
+  it('恰好达到上限时无需截断', () => {
+    expect(truncate('中文🎲', 4, 2)).toBe('中文🎲');
+  });
+});
+
 describe('truncateMarkdown', () => {
   it.each([
     '[wenyousite-align-v1-center]: #',
