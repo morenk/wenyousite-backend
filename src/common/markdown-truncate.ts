@@ -91,6 +91,12 @@ function truncatePlainText(plain: string, maxLen: number, minLen: number): strin
     while (cut > minLen && /\w/.test(plain[cut] || '')) cut--;
   }
 
+  // 最终切点不能拆开 UTF-16 代理对，否则通知的 JSON 载荷无法入库。
+  // 避开英文单词时若仍有空间，保留完整字符；达到上限则整体舍去。
+  if ((plain.codePointAt(cut - 1) ?? 0) > 0xffff) {
+    cut += cut < maxLen ? 1 : -1;
+  }
+
   return plain.slice(0, cut).trimEnd() + '...';
 }
 
