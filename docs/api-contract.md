@@ -1,5 +1,7 @@
 # API 契约发布流程
 
+帖子导出兼容版本 `5.46.0-dev.20261217.1` 新增 HTML ZIP 与独立图片限额错误码，省略 format 的 BOTH 默认不变。Web / Mobile 使用显式 HTML 默认；包结构、静态渲染和重试边界见[帖子导出](thread-export.md)。
+
 ## 站务通知与维护公告
 
 `5.45.0-dev.20261215.2` 即时发送请求保留开放的 `payload` 对象与可选标题校验，响应通过 `NotificationPayloadResponseDto.title` 读取。生成客户端不得将任意键与内联固定属性混为同一类型。[真实接口消费样本](../scripts/fixtures/admin-delivery-consumer.json)只替换隔离运行产生的标识与时间。

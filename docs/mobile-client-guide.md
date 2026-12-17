@@ -1,5 +1,7 @@
 # Flutter / 原生移动端接入
 
+帖子导出入口统一“导出帖子”，默认显式 `format=HTML`，仅选择 HTML / TXT / Markdown。响应仍为 ZIP；只有 HTTP 413 且 `code=41301` 时提供 `includeMedia=false` 重试，其他 413 不误判。BOTH 和原元信息选项保留兼容，详见[帖子导出](thread-export.md)。Windows 从本仓已提交 OpenAPI 生成并验证，VPS 不代替移动端执行门禁。
+
 ## 系统通知及维护公告
 
 `5.45.0-dev.20261215.1` 起，`system` 通知可展示非空字符串 `payload.title` 与独立正文 `content`，无标题沿用原样。只按 `target.kind=thread`、`state=ACTIVE` 与 `target.threadId` 跳转；来源 `campaignId` 没有导航语义。无目标通知仍可读，失效目标只展示历史。移动推送不包含私密标题或正文。

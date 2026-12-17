@@ -139,11 +139,11 @@ export class ThreadsController {
   @ApiProduces('application/zip')
   @ApiOkResponse({
     description:
-      'ZIP 包含以帖子标题命名的 .md/.txt 正文文件、可选 media/ 和必要时的 export-notes.txt',
+      '始终返回 ZIP：HTML 为同名 .html，TXT 为 .txt，MARKDOWN 为 .md，BOTH 仅 .md + .txt；可含 media/、fonts/、export-notes.txt；Markdown v6 请求保留 identity-sources.json',
     schema: { type: 'string', format: 'binary' },
   })
   @ApiBadRequestResponse({ description: '导出选项格式不正确' })
-  @ApiPayloadTooLargeResponse({ description: '超过 10000 条内容、16 MiB 正文或 64 MiB 图片上限' })
+  @ApiPayloadTooLargeResponse({ description: '超过 10000 条内容或 16 MiB 正文返回 code 413；图片超过 64 MiB 返回 code 41301（THREAD_EXPORT_MEDIA_LIMIT），仅此错误可提示 includeMedia=false 重试' })
   @ApiTooManyRequestsResponse({ description: '已有导出进行中或请求过于频繁' })
   @ApiUnauthorizedResponse({ description: '未登录' })
   @ApiForbiddenResponse({ description: '无主题帖管理权限' })

@@ -1,6 +1,6 @@
 {
   "version": 1,
-  "contractVersion": "5.45.0-dev.20261215.2",
+  "contractVersion": "5.46.0-dev.20261217.1",
   "capability": "rpIdentityProfileSupported",
   "cases": [
     {
