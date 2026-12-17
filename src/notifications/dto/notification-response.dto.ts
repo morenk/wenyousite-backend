@@ -33,6 +33,12 @@ export class NotificationPayloadResponseDto {
   @ApiProperty({ enum: [1] })
   schemaVersion!: 1;
 
+  @ApiPropertyOptional({ type: String, nullable: true, description: '站务系统通知标题；旧通知可以无标题' })
+  title?: string | null;
+
+  @ApiPropertyOptional({ type: String, nullable: true, description: '发送计划 ID，仅标识来源；导航使用 target' })
+  campaignId?: string | null;
+
   @ApiPropertyOptional({ type: String, nullable: true })
   action?: string | null;
 

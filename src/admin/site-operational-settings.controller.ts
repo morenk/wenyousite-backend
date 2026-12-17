@@ -1,5 +1,5 @@
 import { Body, Controller, Get, Patch, Req } from '@nestjs/common';
-import { ApiOkResponse, ApiOperation, ApiTags } from '@nestjs/swagger';
+import { ApiConflictResponse, ApiOkResponse, ApiOperation, ApiTags } from '@nestjs/swagger';
 import type { FastifyRequest } from 'fastify';
 import { AdminAuth, SuperAdminStepUpAuth } from './admin-auth.decorator';
 import { CurrentUser, CurrentUserPayload } from '../auth/decorators/current-user.decorator';
@@ -29,6 +29,7 @@ export class SiteOperationalSettingsController {
   @SuperAdminStepUpAuth()
   @ApiOperation({ summary: '更新紧急开关和定时维护公告' })
   @ApiOkResponse({ type: SiteOperationalSettingsResponseDto })
+  @ApiConflictResponse({ description: '设置已被其他管理员修改' })
   update(
     @CurrentUser() user: CurrentUserPayload,
     @Body() dto: UpdateSiteSettingsDto,

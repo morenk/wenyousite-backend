@@ -67,6 +67,28 @@ describe('RedisService', () => {
     ).rejects.toThrow('Redis ZSET snapshot transaction failed');
     expect(redis.del).toHaveBeenCalledWith('moments:snapshot:broken');
   });
+  it('一次事务读取榜单身份，兼容未记录版本的旧榜，区分原地移除和 Redis 错误', async () => {
+    const chain = { get: jest.fn(), zcard: jest.fn(), exec: jest.fn() };
+    chain.get.mockReturnValue(chain);
+    chain.zcard.mockReturnValue(chain);
+    chain.exec
+      .mockResolvedValueOnce([[null, '3'], [null, null], [null, 3]])
+      .mockResolvedValueOnce([[null, '3'], [null, 'v2'], [null, 2]])
+      .mockResolvedValueOnce([[null, null], [null, null], [null, 0]])
+      .mockResolvedValueOnce([[null, '3'], [new Error('redis failed'), null], [null, 3]]);
+    const redis = { multi: jest.fn(() => chain) };
+    const service = new RedisService(redis as unknown as Redis);
+    const read = () => service.rankingState('ranking', 'ranking:ready');
+    await expect(read()).resolves.toEqual({ size: 3, revision: null, ready: true });
+    expect(redis.multi).toHaveBeenCalledTimes(1);
+    expect(chain.exec).toHaveBeenCalledTimes(1);
+    expect(chain.get.mock.calls).toEqual([['ranking:ready'], ['ranking:ready:revision']]);
+    expect(chain.zcard).toHaveBeenCalledWith('ranking');
+    await expect(read()).resolves.toEqual({ size: 2, revision: 'v2', ready: false });
+    await expect(read()).resolves.toEqual({ size: 0, revision: null, ready: false });
+    await expect(read()).rejects.toThrow('Redis ranking state unavailable');
+  });
+
   it('应用关停直接断开自有连接，不发送可能挂起的 QUIT', () => {
     const redis = { disconnect: jest.fn(), quit: jest.fn() };
     new RedisService(redis as unknown as Redis).onApplicationShutdown();

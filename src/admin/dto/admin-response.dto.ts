@@ -11,7 +11,18 @@ export class AdminStatusResponseDto {
   docs!: string;
 }
 
+export class AdminNotificationThreadResponseDto {
+  @ApiProperty()
+  id!: string;
+
+  @ApiProperty({ type: String, nullable: true })
+  title!: string | null;
+}
+
 export class AdminRecipientCountResponseDto {
+  @ApiPropertyOptional({ type: AdminNotificationThreadResponseDto, description: '预览时已校验的公开主题帖' })
+  thread?: AdminNotificationThreadResponseDto;
+
   @ApiProperty({ minimum: 0 })
   recipientCount!: number;
 
@@ -57,6 +68,9 @@ export class AdminSystemNotificationHistoryItemDto {
 }
 
 export class AdminSystemNotificationHistoryResponseDto {
+  @ApiPropertyOptional({ enum: ['DIRECT'], description: '仅筛选即时发送时返回' })
+  source?: 'DIRECT';
+
   @ApiProperty({ type: AdminSystemNotificationHistoryItemDto, isArray: true })
   data!: AdminSystemNotificationHistoryItemDto[];
 

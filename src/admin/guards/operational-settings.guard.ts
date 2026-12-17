@@ -7,8 +7,13 @@ export class OperationalSettingsGuard implements CanActivate {
   constructor(private readonly settings: SiteOperationalSettingsService) {}
 
   async canActivate(context: ExecutionContext): Promise<boolean> {
-    const request = context.switchToHttp().getRequest<{ url: string; method: string }>();
-    await this.settings.assertRequestAllowed(request.url.split('?', 1)[0], request.method);
+    const request = context.switchToHttp().getRequest<{
+      url: string;
+      method: string;
+      routeOptions?: { url?: string };
+    }>();
+    const path = request.routeOptions?.url ?? request.url.split('?', 1)[0];
+    await this.settings.assertRequestAllowed(path, request.method);
     return true;
   }
 }

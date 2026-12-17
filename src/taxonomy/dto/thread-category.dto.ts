@@ -6,7 +6,9 @@ import {
   IsOptional,
   IsString,
   Matches,
+  Max,
   MaxLength,
+  ValidateIf,
   Min,
   MinLength,
 } from 'class-validator';
@@ -57,13 +59,14 @@ export class CreateThreadCategoryDto {
   icon?: string;
 
   @ApiPropertyOptional({ minimum: 0, default: 0 })
-  @IsOptional()
+  @ValidateIf((_dto, value) => value !== undefined)
   @IsInt()
   @Min(0)
+  @Max(2147483647)
   sortOrder?: number;
 
   @ApiPropertyOptional({ default: true })
-  @IsOptional()
+  @ValidateIf((_dto, value) => value !== undefined)
   @IsBoolean()
   isActive?: boolean;
 
@@ -77,7 +80,7 @@ export class CreateThreadCategoryDto {
 export class UpdateThreadCategoryDto {
   @ApiPropertyOptional({ minLength: 1, maxLength: 50 })
   @Transform(({ value }) => trimStringValue(value))
-  @IsOptional()
+  @ValidateIf((_dto, value) => value !== undefined)
   @IsString()
   @MinLength(1)
   @MaxLength(50)
@@ -102,13 +105,14 @@ export class UpdateThreadCategoryDto {
   icon?: string | null;
 
   @ApiPropertyOptional({ minimum: 0 })
-  @IsOptional()
+  @ValidateIf((_dto, value) => value !== undefined)
   @IsInt()
   @Min(0)
+  @Max(2147483647)
   sortOrder?: number;
 
   @ApiPropertyOptional()
-  @IsOptional()
+  @ValidateIf((_dto, value) => value !== undefined)
   @IsBoolean()
   isActive?: boolean;
 

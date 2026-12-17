@@ -28058,6 +28058,30 @@
               }
             }
           },
+          "409": {
+            "description": "设置已被其他管理员修改",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ApiErrorEnvelope"
+                }
+              }
+            },
+            "headers": {
+              "Vary": {
+                "description": "追加 X-Markdown-Contract-Version 、X-Text-Color-Version 与 X-Text-Font-Version，保留已有 Origin/Accept 等；缓存不得混用能力响应或会话",
+                "schema": {
+                  "type": "string"
+                }
+              },
+              "X-Request-ID": {
+                "$ref": "#/components/headers/XRequestId"
+              },
+              "X-API-Contract-Version": {
+                "$ref": "#/components/headers/XApiContractVersion"
+              }
+            }
+          },
           "default": {
             "description": "未在此操作中单独列出的错误响应",
             "content": {
@@ -28447,7 +28471,7 @@
           "content": {
             "application/json": {
               "schema": {
-                "$ref": "#/components/schemas/NotificationAudienceDto"
+                "$ref": "#/components/schemas/PreviewNotificationCampaignDto"
               }
             }
           }
@@ -28459,6 +28483,30 @@
               "application/json": {
                 "schema": {
                   "$ref": "#/components/schemas/NotificationCampaignPreview200Response"
+                }
+              }
+            },
+            "headers": {
+              "Vary": {
+                "description": "追加 X-Markdown-Contract-Version 、X-Text-Color-Version 与 X-Text-Font-Version，保留已有 Origin/Accept 等；缓存不得混用能力响应或会话",
+                "schema": {
+                  "type": "string"
+                }
+              },
+              "X-Request-ID": {
+                "$ref": "#/components/headers/XRequestId"
+              },
+              "X-API-Contract-Version": {
+                "$ref": "#/components/headers/XApiContractVersion"
+              }
+            }
+          },
+          "201": {
+            "description": "",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/NotificationCampaignPreview201Response"
                 }
               }
             },
@@ -29016,9 +29064,34 @@
             "name": "cursor",
             "required": false,
             "in": "query",
-            "description": "分页游标",
+            "description": "服务端返回的分页游标",
             "schema": {
+              "maxLength": 256,
+              "example": "clxabc123...",
               "type": "string"
+            }
+          },
+          {
+            "name": "limit",
+            "required": false,
+            "in": "query",
+            "description": "每页条数（默认 20，最大 50）",
+            "schema": {
+              "default": 20,
+              "example": 20,
+              "type": "number"
+            }
+          },
+          {
+            "name": "source",
+            "required": false,
+            "in": "query",
+            "description": "仅查看即时发送记录",
+            "schema": {
+              "type": "string",
+              "enum": [
+                "DIRECT"
+              ]
             }
           },
           {
@@ -29139,8 +29212,10 @@
             "name": "q",
             "required": true,
             "in": "query",
-            "description": "用户名或邮箱关键词",
+            "description": "用户名、邮箱关键词或精确用户 ID",
             "schema": {
+              "minLength": 1,
+              "maxLength": 254,
               "type": "string"
             }
           },
@@ -39069,7 +39144,7 @@
   "info": {
     "title": "温油站 API",
     "description": "温油站共同创作社区后端接口文档 | [前端接入指南](../docs/frontend-guide.md)",
-    "version": "5.45.0-dev.20261207.1",
+    "version": "5.46.0-dev.20261217.1",
     "contact": {}
   },
   "tags": [
@@ -41376,6 +41451,16 @@
             "enum": [
               1
             ]
+          },
+          "title": {
+            "type": "string",
+            "nullable": true,
+            "description": "站务系统通知标题；旧通知可以无标题"
+          },
+          "campaignId": {
+            "type": "string",
+            "nullable": true,
+            "description": "发送计划 ID，仅标识来源；导航使用 target"
           },
           "action": {
             "type": "string",
@@ -48656,6 +48741,11 @@
       "UpdateSiteSettingsDto": {
         "type": "object",
         "properties": {
+          "expectedUpdatedAt": {
+            "type": "string",
+            "format": "date-time",
+            "description": "读取设置时的 updatedAt，不匹配则返回 409"
+          },
           "registrationPausedUntil": {
             "type": "string",
             "format": "date-time",
@@ -48685,6 +48775,23 @@
             "type": "string",
             "format": "date-time",
             "nullable": true
+          }
+        }
+      },
+      "NotificationAudienceDto": {
+        "type": "object",
+        "properties": {
+          "roles": {
+            "type": "array",
+            "minItems": 1,
+            "items": {
+              "type": "string",
+              "enum": [
+                "USER",
+                "ADMIN",
+                "SUPER_ADMIN"
+              ]
+            }
           }
         }
       },
@@ -48728,6 +48835,47 @@
               "SUPER_ADMIN"
             ]
           },
+          "createdById": {
+            "type": "string"
+          },
+          "updatedAt": {
+            "type": "string",
+            "format": "date-time"
+          },
+          "audience": {
+            "$ref": "#/components/schemas/NotificationAudienceDto"
+          },
+          "destinationType": {
+            "type": "string",
+            "enum": [
+              "THREAD"
+            ],
+            "nullable": true
+          },
+          "destinationId": {
+            "type": "string",
+            "nullable": true
+          },
+          "startedAt": {
+            "type": "string",
+            "format": "date-time",
+            "nullable": true
+          },
+          "sentAt": {
+            "type": "string",
+            "format": "date-time",
+            "nullable": true
+          },
+          "canceledAt": {
+            "type": "string",
+            "format": "date-time",
+            "nullable": true
+          },
+          "failureMessage": {
+            "type": "string",
+            "nullable": true,
+            "description": "失败或自动重试提示，不含内部异常"
+          },
           "createdBy": {
             "type": "object",
             "additionalProperties": true
@@ -48748,11 +48896,12 @@
           "createdAt"
         ]
       },
-      "NotificationAudienceDto": {
+      "PreviewNotificationCampaignDto": {
         "type": "object",
         "properties": {
           "roles": {
             "type": "array",
+            "minItems": 1,
             "items": {
               "type": "string",
               "enum": [
@@ -48761,12 +48910,46 @@
                 "SUPER_ADMIN"
               ]
             }
+          },
+          "destinationType": {
+            "type": "string",
+            "enum": [
+              "THREAD"
+            ]
+          },
+          "destinationId": {
+            "type": "string",
+            "description": "已发布的公开主题帖 CUID，与 destinationType 同时提供"
           }
         }
+      },
+      "AdminNotificationThreadResponseDto": {
+        "type": "object",
+        "properties": {
+          "id": {
+            "type": "string"
+          },
+          "title": {
+            "type": "string",
+            "nullable": true
+          }
+        },
+        "required": [
+          "id",
+          "title"
+        ]
       },
       "AdminRecipientCountResponseDto": {
         "type": "object",
         "properties": {
+          "thread": {
+            "description": "预览时已校验的公开主题帖",
+            "allOf": [
+              {
+                "$ref": "#/components/schemas/AdminNotificationThreadResponseDto"
+              }
+            ]
+          },
           "recipientCount": {
             "type": "number",
             "minimum": 0
@@ -48783,6 +48966,16 @@
       "CreateNotificationCampaignDto": {
         "type": "object",
         "properties": {
+          "destinationType": {
+            "type": "string",
+            "enum": [
+              "THREAD"
+            ]
+          },
+          "destinationId": {
+            "type": "string",
+            "description": "已发布的公开主题帖 CUID，与 destinationType 同时提供"
+          },
           "title": {
             "type": "string",
             "minLength": 1,
@@ -48799,15 +48992,6 @@
           },
           "audience": {
             "$ref": "#/components/schemas/NotificationAudienceDto"
-          },
-          "destinationType": {
-            "type": "string",
-            "enum": [
-              "THREAD"
-            ]
-          },
-          "destinationId": {
-            "type": "string"
           }
         },
         "required": [
@@ -48843,7 +49027,8 @@
         "properties": {
           "role": {
             "type": "array",
-            "description": "角色筛选（USER / ADMIN / SUPER_ADMIN）",
+            "description": "角色筛选",
+            "minItems": 1,
             "items": {
               "type": "string",
               "enum": [
@@ -48868,21 +49053,26 @@
         "properties": {
           "content": {
             "type": "string",
-            "description": "通知正文"
+            "description": "通知正文",
+            "minLength": 1,
+            "maxLength": 1000
           },
           "payload": {
             "type": "object",
-            "description": "结构化数据（可选，供前端渲染）"
+            "additionalProperties": true,
+            "description": "兼容旧结构化数据。title 为可选的系统通知标题，1 至 60 个字符"
           },
           "recipientIds": {
-            "description": "接收者用户 ID 列表（手动指定，优先级高于条件筛选）",
+            "description": "手动指定接收者，优先于条件筛选",
+            "minItems": 1,
+            "maxItems": 100,
             "type": "array",
             "items": {
               "type": "string"
             }
           },
           "conditions": {
-            "description": "用户筛选条件（不指定则全站广播）",
+            "description": "用户筛选条件（与接收者同时省略时全站广播）",
             "allOf": [
               {
                 "$ref": "#/components/schemas/UserConditionDto"
@@ -48891,7 +49081,7 @@
           },
           "threadId": {
             "type": "string",
-            "description": "关联主题帖 ID（可选，前端跳转用）"
+            "description": "已发布的公开主题帖 CUID"
           }
         },
         "required": [
@@ -48966,6 +49156,13 @@
       "AdminSystemNotificationHistoryResponseDto": {
         "type": "object",
         "properties": {
+          "source": {
+            "type": "string",
+            "enum": [
+              "DIRECT"
+            ],
+            "description": "仅筛选即时发送时返回"
+          },
           "data": {
             "type": "array",
             "items": {
@@ -51954,6 +52151,33 @@
           "conversationCanceled"
         ]
       },
+      "MaintenanceNoticeResponseDto": {
+        "type": "object",
+        "properties": {
+          "title": {
+            "type": "string",
+            "maxLength": 60
+          },
+          "content": {
+            "type": "string",
+            "maxLength": 500
+          },
+          "startsAt": {
+            "type": "string",
+            "format": "date-time"
+          },
+          "endsAt": {
+            "type": "string",
+            "format": "date-time"
+          }
+        },
+        "required": [
+          "title",
+          "content",
+          "startsAt",
+          "endsAt"
+        ]
+      },
       "AudioUploadCapabilityDto": {
         "type": "object",
         "properties": {
@@ -52097,6 +52321,14 @@
       "ApiMetaResponseDto": {
         "type": "object",
         "properties": {
+          "maintenanceNotice": {
+            "description": "仅当前展示窗口内有效的维护公告",
+            "allOf": [
+              {
+                "$ref": "#/components/schemas/MaintenanceNoticeResponseDto"
+              }
+            ]
+          },
           "audioUpload": {
             "description": "仅明确启用且转码运行依赖就绪时返回；缺失时隐藏上传入口",
             "allOf": [
@@ -56928,6 +57160,24 @@
         ]
       },
       "NotificationCampaignPreview200Response": {
+        "allOf": [
+          {
+            "$ref": "#/components/schemas/ApiSuccessEnvelope"
+          },
+          {
+            "type": "object",
+            "required": [
+              "data"
+            ],
+            "properties": {
+              "data": {
+                "$ref": "#/components/schemas/AdminRecipientCountResponseDto"
+              }
+            }
+          }
+        ]
+      },
+      "NotificationCampaignPreview201Response": {
         "allOf": [
           {
             "$ref": "#/components/schemas/ApiSuccessEnvelope"

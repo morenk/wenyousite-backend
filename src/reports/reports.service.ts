@@ -89,6 +89,14 @@ export class ReportsService {
         where: { targetType: dto.targetType, targetId: dto.targetId, status: 'OPEN' },
         select: { id: true },
       });
+      if (moderationCase) {
+        // 结案与新举报共用同一行锁；等待时案件可能已经关闭，此时创建新案件。
+        const open = await tx.moderationCase.updateMany({
+          where: { id: moderationCase.id, status: 'OPEN' },
+          data: { updatedAt: new Date() },
+        });
+        if (!open.count) moderationCase = null;
+      }
       moderationCase ??= await tx.moderationCase.create({
         data: { targetType: dto.targetType, targetId: dto.targetId },
         select: { id: true },

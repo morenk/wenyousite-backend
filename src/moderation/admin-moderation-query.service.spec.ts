@@ -76,7 +76,9 @@ describe('AdminModerationQueryService', () => {
 
   it('用户详情返回派生的永久封禁状态', async () => {
     prisma.user.findUnique.mockResolvedValue({
-      bio: null, level: 1, dailyActivities: [],
+      bio: null,
+      level: 1,
+      dailyActivities: [],
       _count: { ownedThreads: 2, posts: 3, moments: 4, momentComments: 5 },
       id: 'user-1',
       email: 'u@example.com',
@@ -204,5 +206,32 @@ describe('AdminModerationQueryService', () => {
         }),
       }),
     );
+  });
+
+  it('审计列表与导出拒绝倒置的时间范围', async () => {
+    const query = { createdAfter: '2026-06-02T01:00:00Z', createdBefore: '2026-06-01T00:00:00Z' };
+    prisma.auditLog.findMany.mockResolvedValue([]);
+    await expect(service.listAuditLogs(query)).rejects.toMatchObject({
+      errorCode: ErrorCode.BAD_REQUEST,
+    });
+    await expect(service.exportAuditLogs(query)).rejects.toMatchObject({
+      errorCode: ErrorCode.BAD_REQUEST,
+    });
+    expect(prisma.auditLog.findMany).not.toHaveBeenCalled();
+  });
+
+  it('审核历史中旧站务通知不回传已记录的私密正文，CSV 与列表保持相同处理', async () => {
+    prisma.auditLog.findMany.mockResolvedValue([
+      {
+        id: 'log',
+        action: AuditAction.SYSTEM_NOTIFICATION_SENT,
+        targetType: AuditTargetType.SYSTEM_NOTIFICATION,
+        createdAt: new Date(0),
+        metadata: { content: '历史私密正文', recipientCount: 3 },
+      },
+    ]);
+    const rows = await service.listAuditLogs({});
+    expect(rows.items[0].metadata).toEqual({ recipientCount: 3 });
+    expect(await service.exportAuditLogs({})).not.toContain('历史私密正文');
   });
 });

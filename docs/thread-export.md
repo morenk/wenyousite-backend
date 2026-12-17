@@ -1,6 +1,6 @@
 # 帖子导出
 
-契约版本 `5.45.0-dev.20261207.1`。`POST /api/v1/threads/:id/export` 继续要求写入认证及已发布帖子 OWNER/COLLABORATOR 权限；所有内容复用可见性、拉黑与软删除过滤，不扩大导出范围，不写业务数据。
+契约版本 `5.46.0-dev.20261217.1`。`POST /api/v1/threads/:id/export` 继续要求写入认证及已发布帖子 OWNER/COLLABORATOR 权限；所有内容复用可见性、拉黑与软删除过滤，不扩大导出范围，不写业务数据。
 
 ## 请求与 ZIP
 

@@ -1,7 +1,7 @@
 import { visibleUserWhere, visibleThreadOwnerWhere } from '../access/block-visibility.where';
 import { ThreadRankingService } from './thread-ranking.service';
 import { SMART_SCORE_ZSET } from './thread-smart-score';
-import { HttpStatus, Injectable } from '@nestjs/common';
+import { HttpStatus, Injectable, ServiceUnavailableException } from '@nestjs/common';
 import { Prisma } from '@prisma/client';
 import { PrismaService } from '../prisma/prisma.service';
 import { ThreadAccessService } from '../access/thread-access.service';
@@ -29,6 +29,8 @@ import {
 import { threadCategoryInfoSelect, withThreadCategoryInfo } from '../taxonomy/thread-category-info';
 
 const ZSET_BY_SMART = SMART_SCORE_ZSET;
+const SMART_SCAN_BATCH_LIMIT = 2048;
+const SMART_SCAN_ATTEMPTS = 3;
 const threadDetailInclude = (viewerId?: string) => ({
   owner: { select: authorSelect },
   categoryDefinition: { select: threadCategoryInfoSelect },
@@ -332,7 +334,7 @@ export class ThreadQueryService {
     return result;
   }
 
-  /** 智能排序：从 Redis ZSET 按「已消费可见帖数」累进分页，SQL 过滤后归位切片，保证每帖只出现一次 */
+  /** 推荐游标记录已消费的可见帖数，不是原始 ZSET 下标。 */
   private async findAllSmart(query: ThreadQueryDto, userId?: string) {
     const take = Math.min(query.limit ?? 20, 50);
     // cursor 记录「已消费的可见帖数」，单调累进
@@ -344,8 +346,7 @@ export class ThreadQueryService {
         HttpStatus.BAD_REQUEST,
       );
     }
-    await this.ranking.ensureReady();
-    const zsetSize = await this.redis.zcard(ZSET_BY_SMART);
+    let snapshot = await this.ranking.ensureReady();
 
     const where: Prisma.ThreadWhereInput = {
       ...notDeleted,
@@ -368,46 +369,75 @@ export class ThreadQueryService {
       };
     }
 
-    // 前缀累进扫描：从 ZSET 头部取足够长的前缀，SQL 过滤后按 ZSET 序排列
-    // 若前缀内可见帖仍不足以切够 take 个，扩大扫描窗口继续取（补偿过滤损耗）
-    let scanEnd = consumed + take * 5;
-    let ids: string[] = [];
-    let threads: ThreadListCardRow[] = [];
-
-    for (;;) {
-      const batch = await this.redis.zrevrange(ZSET_BY_SMART, 0, scanEnd - 1);
-      if (batch.length === 0) {
-        // ZSET 为空或超出范围
-        return paginate([], { cursor: null, hasMore: false });
+    const cards = new Map<string, ThreadListCardRow>();
+    for (let attempt = 0; attempt < SMART_SCAN_ATTEMPTS; attempt++) {
+      if (consumed >= snapshot.size) return paginate([], { cursor: null, hasMore: false });
+      const { ids, batches } = await this.smartPageIds(where, snapshot.size, consumed, take);
+      if (batches > 1 || ids.length <= take) {
+        // 多段读取防止下标漂移，终页还要排除读取长度后扩榜。Redis 调用不持有数据库事务。
+        const latest = await this.ranking.ensureReady();
+        if (latest.size !== snapshot.size || latest.revision !== snapshot.revision) {
+          snapshot = latest;
+          cards.clear();
+          continue;
+        }
       }
-      ids = batch;
-      threads = await this.fetchSmartThreads(ids, where, userId);
-      if (threads.length > consumed + take || scanEnd >= zsetSize) break;
-      // 过滤损耗大：扩大前缀继续扫描
-      scanEnd = scanEnd * 2;
+
+      const hasMore = ids.length > take;
+      const pageIds = ids.slice(0, take);
+      const missing = pageIds.filter((id) => !cards.has(id));
+      if (missing.length) {
+        const rows = await this.prisma.thread.findMany({
+          where: { ...where, id: { in: missing } },
+          include: threadListCardIncludeFor(userId),
+        });
+        for (const row of rows) cards.set(row.id, row);
+      }
+      const page = pageIds.flatMap((id) => cards.get(id) ?? []);
+      // 同一楼主的多篇帖子可能一起失效。重新批量核验整页（含已读卡片），不逐条补查。
+      if (hasMore && page.length < pageIds.length) continue;
+      await attachPlayerCounts(this.prisma, page, userId);
+      const items = await resolveThreadListCards(this.prisma, page);
+      return paginate(items, { cursor: hasMore ? String(consumed + page.length) : null, hasMore });
     }
-
-    // 按 ZSET 原有顺序排列
-    const idOrder = new Map(ids.map((id, i) => [id, i]));
-    threads.sort((a, b) => (idOrder.get(a.id) ?? 9999) - (idOrder.get(b.id) ?? 9999));
-
-    const sliced = threads.slice(consumed, consumed + take);
-    const hasMore = threads.length > consumed + take;
-    const nextCursor = hasMore ? String(consumed + sliced.length) : null;
-
-    await attachPlayerCounts(this.prisma, sliced, userId);
-
-    const items = await resolveThreadListCards(this.prisma, sliced);
-
-    return paginate(items, { cursor: nextCursor, hasMore });
+    throw new ServiceUnavailableException('推荐列表正在恢复，请稍后重试');
   }
 
-  /** 按 id 列表查询已发布帖（含 owner/defaultSubthread/topicTags/_count），供智能排序过滤用 */
-  private async fetchSmartThreads(ids: string[], where: Prisma.ThreadWhereInput, userId?: string) {
-    return this.prisma.thread.findMany({
-      where: { ...where, id: { in: ids } },
-      include: threadListCardIncludeFor(userId),
-    });
+  private async smartPageIds(
+    where: Prisma.ThreadWhereInput,
+    size: number,
+    consumed: number,
+    take: number,
+  ) {
+    if (!consumed && size <= take) {
+      // 整榜不超过一页时，直接用卡片查询完成可见性筛选。
+      return { ids: await this.redis.zrevrange(ZSET_BY_SMART, 0, size - 1), batches: 1 };
+    }
+    const ids: string[] = [];
+    let skip = consumed;
+    let start = 0;
+    let batches = 0;
+    let batchSize = Math.min(consumed + take * 5, SMART_SCAN_BATCH_LIMIT);
+    while (start < size && ids.length <= take) {
+      const stop = Math.min(start + batchSize, size) - 1;
+      const batch = await this.redis.zrevrange(ZSET_BY_SMART, start, stop);
+      batches++;
+      if (!batch.length) break;
+      const matches = await this.prisma.thread.findMany({
+        where: { ...where, id: { in: batch } },
+        select: { id: true },
+      });
+      const visible = new Set(matches.map(({ id }) => id));
+      for (const id of batch) {
+        if (!visible.has(id)) continue;
+        if (skip) skip--;
+        else ids.push(id);
+        if (ids.length > take) break;
+      }
+      start = stop + 1;
+      batchSize = Math.min(batchSize * 2, SMART_SCAN_BATCH_LIMIT);
+    }
+    return { ids, batches };
   }
 
   /** 参与帖仅指已被授予玩家身份的帖子；他人只能查看其中的公开帖。 */

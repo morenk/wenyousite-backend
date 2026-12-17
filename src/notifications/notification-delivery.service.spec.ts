@@ -177,8 +177,8 @@ describe('NotificationDeliveryService 点赞聚合', () => {
       .mockRejectedValueOnce(new Error('redis unavailable after commit'))
       .mockResolvedValueOnce(undefined);
 
-    await expect(processor.deliver(job)).resolves.toBeUndefined();
-    await expect(processor.deliver(job)).resolves.toBeUndefined();
+    await expect(processor.deliver(job)).resolves.toBe(1);
+    await expect(processor.deliver(job)).resolves.toBe(1);
 
     expect(tx.notification.create).toHaveBeenCalledTimes(1);
     expect(tx.notification.update).not.toHaveBeenCalled();
@@ -211,8 +211,8 @@ describe('NotificationDeliveryService 普通通知', () => {
       eventKey: 'reply:post1',
     };
 
-    await expect(processor.deliver(job)).resolves.toBeUndefined();
-    await expect(processor.deliver(job)).resolves.toBeUndefined();
+    await expect(processor.deliver(job)).resolves.toBe(1);
+    await expect(processor.deliver(job)).resolves.toBe(1);
 
     expect(notification.createMany).toHaveBeenCalledTimes(1);
     expect(pushes.enqueue).toHaveBeenCalledTimes(2);

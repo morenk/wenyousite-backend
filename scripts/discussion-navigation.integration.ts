@@ -90,11 +90,18 @@ async function main() {
       const result = await service.find('replies', root.id, { number }, viewer);
       timings.push(Math.round((performance.now() - started) * 100) / 100); sqlCounts.push(queries);
       assert.equal(result.total, size); assert.equal(result.maxNumber, size);
+      assert.equal(result.hasBefore, number !== 1);
+      assert.equal(result.hasAfter, number !== size);
       assert(result.items.some(p => p.replyNumber === number)); assert(result.items.length <= 20);
       assert(queries <= 20, '查询数不能随编号增长，实际=' + queries); assert(timings.at(-1)! < 5000);
     }
     metrics.push({ size, positions: ['first', 'middle', 'last'], milliseconds: timings, sqlCounts });
   }
+  const authorPath = '/posts/' + root.id + '/replies/authors';
+  const authors = (await request(authorPath)).data;
+  assert.deepEqual(authors.map((a: { id: string; role: string }) => [a.id, a.role]),
+    [[viewer, 'OWNER'], [other.id, 'COLLABORATOR']]);
+  assert(authors.every((a: object) => !('threads' in a)));
   const middle = await service.find('replies', root.id, { number: 5000 }, viewer);
   const next = await service.find('replies', root.id, { cursor: middle.afterCursor! }, viewer);
   assert(next.items.every(p => p.replyNumber! > middle.items.at(-1)!.replyNumber!));
@@ -114,6 +121,16 @@ async function main() {
   const filteredWindow = await service.find('replies', root.id, { authorId: other.id }, viewer);
   assert.equal(filteredWindow.total, 4999);
   assert.equal(filteredWindow.maxNumber, 9999);
+  assert.equal(filteredWindow.items[0].replyNumber, 2);
+  assert.equal(filteredWindow.hasBefore, false);
+  assert.equal(filteredWindow.hasAfter, true);
+  const filteredNewest = await service.find('replies', root.id, {
+    authorId: other.id, order: ReplyOrder.NEWEST,
+  }, viewer);
+  assert.equal(filteredNewest.items[0].replyNumber, 9998);
+  assert.equal(filteredNewest.maxNumber, 9999);
+  assert.equal(filteredNewest.beforeCursor, null);
+  assert.equal(filteredNewest.hasAfter, true);
   const hiddenMax = await service.find('replies', root.id, {}, viewer);
   assert.equal(hiddenMax.total, 9999); assert.equal(hiddenMax.maxNumber, 9999);
   const created = await Promise.all(Array.from({ length: 4 }, (_, i) => request('/subthreads/' + sub.id + '/posts', 201, { content: '并发编号 ' + i, parentPostId: root.id, clientRequestId: randomUUID() })));
@@ -123,9 +140,15 @@ async function main() {
   await db.userBlock.create({ data: { blockerId: viewer, blockedId: other.id } });
   await request('/posts/' + root.id + '/replies/window?number=5000&authorId=' + viewer, 404);
   const blocked = await service.find('replies', root.id, {}, viewer);
+  assert.deepEqual((await request(authorPath)).data.map((a: { id: string }) => a.id), [viewer]);
   assert.equal(blocked.total, 5004); assert(blocked.items.every(p => p.authorId === viewer));
   await db.userBlock.deleteMany({ where: { blockerId: viewer, blockedId: other.id } });
+  const reverseBlock = await db.userBlock.create({ data: { blockerId: other.id, blockedId: viewer } });
+  assert.deepEqual((await request(authorPath)).data.map((a: { id: string }) => a.id), [viewer]);
+  await db.userBlock.delete({ where: { id: reverseBlock.id } });
   await db.post.createMany({ data: Array.from({ length: 10000 }, (_, i) => ({ threadId: thread.id, subthreadId: sub.id, authorId: viewer, floorNumber: i + 2, content: '主楼压力样本' })) });
+  const floorAuthors = await request('/subthreads/' + sub.id + '/posts/authors');
+  assert.deepEqual(floorAuthors.data.map((a: { id: string }) => a.id), [viewer]);
   const first = await service.find('floors', sub.id, {}, viewer);
   assert.equal(first.items.length, 20); assert.equal(first.pinnedItems.length, 1);
   assert.equal(first.items[0].id, root.id); assert.equal((first.items[0] as any).replies.length, 5);
@@ -151,6 +174,14 @@ async function main() {
   };
   await assert.rejects(raceService.find('floors', sub.id, { number: 1 }, viewer), (error: any) => error.getStatus() === 404);
   await db.subthread.update({ where: { id: sub.id }, data: { deletedAt: null } });
+  await db.user.update({ where: { id: other.id }, data: {
+    deletedAt: new Date(), avatar: 'https://example.invalid/private-avatar.webp',
+  } });
+  const deactivated = (await request(authorPath)).data.find((a: { id: string }) => a.id === other.id);
+  assert(deactivated);
+  assert.equal(deactivated.username, '已注销用户');
+  assert.equal(deactivated.avatar, null);
+  assert(!('deletedAt' in deactivated) && !('threads' in deactivated));
   await db.thread.update({ where: { id: thread.id }, data: { visibility: 'PRIVATE' } });
   const anonymous = await fetch(process.env.API_BASE + '/posts/' + root.id + '/replies/window?number=1');
   assert.equal(anonymous.status, 404);

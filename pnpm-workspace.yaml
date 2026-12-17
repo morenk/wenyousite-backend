@@ -23,6 +23,8 @@ overrides:
   '@google-cloud/storage@7.22.0>fast-xml-parser': 5.12.1
   # Swagger 精确依赖旧 js-yaml；仅此链路升级，修复 GHSA-r3ph-w7gj-g6xm。
   '@nestjs/swagger@11.4.7>js-yaml': 5.4.1
+  # BullMQ 固定依赖 semver 7.8.5；仅此链路升级，修复 GHSA-rfgr-cjwv-66j6。
+  'bullmq@5.81.2>semver': 7.8.6
   brace-expansion@2.1.2: 2.1.7
   brace-expansion@5.0.8: 5.0.12
   deepmerge-ts@7.1.5: 8.0.0

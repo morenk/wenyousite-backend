@@ -9,7 +9,10 @@ import { EventEmitter2 } from '@nestjs/event-emitter';
 import { AdminContentQueryService } from '../src/moderation/admin-content-query.service';
 import { AdminContentTaxonomyService } from '../src/moderation/admin-content-taxonomy.service';
 import { AdminModerationQueryService } from '../src/moderation/admin-moderation-query.service';
+import { verifyAdminAccountLifecycle } from './admin-account-lifecycle.integration';
+import { verifyCampaignRecovery } from './admin-campaign-recovery.integration';
 import { AdminDashboardService } from '../src/admin/admin-dashboard.service';
+import { ModerationCasesService } from '../src/moderation/moderation-cases.service';
 import { ModerationService } from '../src/moderation/moderation.service';
 import { AdminPolicyService } from '../src/moderation/admin-policy.service';
 import { ModerationProjectionService } from '../src/moderation/moderation-projection.service';
@@ -31,10 +34,14 @@ async function main() {
   const client = new PrismaClient({ datasourceUrl: url.toString() });
   try {
     await control.$executeRawUnsafe(`CREATE DATABASE "${name}"`);
-    execFileSync(process.execPath, [require.resolve('prisma/build/index.js'), 'migrate', 'deploy'], {
-      env: { ...process.env, DATABASE_URL: url.toString(), DIRECT_DATABASE_URL: url.toString() },
-      stdio: ['ignore', 'pipe', 'pipe'],
-    });
+    execFileSync(
+      process.execPath,
+      [require.resolve('prisma/build/index.js'), 'migrate', 'deploy'],
+      {
+        env: { ...process.env, DATABASE_URL: url.toString(), DIRECT_DATABASE_URL: url.toString() },
+        stdio: ['ignore', 'pipe', 'pipe'],
+      },
+    );
     const prisma = client as unknown as PrismaService;
     const queries = new AdminContentQueryService(prisma);
     const users = new AdminModerationQueryService(prisma);
@@ -465,8 +472,66 @@ async function main() {
     assert(result.current.newMoments >= 1 && result.current.newMomentComments >= 2);
     const points = await dashboard.timeseries({});
     assert(points.items.some((row) => row.newMoments >= 1 && row.newMomentComments >= 2));
+    const cases = new ModerationCasesService(prisma, moderation, audit);
+    const actor = { id: admin.id, username: admin.username, role: 'ADMIN' as const };
+    const target = { targetType: 'USER' as const, targetId: author.id };
+    const openCase = await client.moderationCase.create({ data: target });
+    const report = await client.report.create({
+      data: { ...target, caseId: openCase.id, reporterId: admin.id },
+    });
+    const resolutions = await Promise.allSettled(
+      ['已核对', '重复操作'].map((publicExplanation) =>
+        cases.resolveCase(
+          openCase.id,
+          actor,
+          { outcome: 'DISMISSED', policyCode: 'OTHER', publicExplanation },
+          {},
+        ),
+      ),
+    );
+    assert.equal(resolutions.filter((item) => item.status === 'fulfilled').length, 1);
+    assert.equal(
+      (await client.report.findUniqueOrThrow({ where: { id: report.id } })).status,
+      'DISMISSED',
+    );
+    assert.equal(
+      await client.auditLog.count({ where: { action: 'CASE_DISMISSED', targetId: openCase.id } }),
+      1,
+    );
+
+    const decision = await client.moderationDecision.create({
+      data: {
+        ...target,
+        actorId: admin.id,
+        action: 'BAN_USER',
+        policyCode: 'OTHER',
+        publicExplanation: '测试处置',
+      },
+    });
+    const appeal = await client.moderationAppeal.create({
+      data: {
+        decisionId: decision.id,
+        appellantId: author.id,
+        statement: '请复核此次测试处置决定',
+      },
+    });
+    const appeals = await Promise.allSettled(
+      (['UPHELD', 'OVERTURNED'] as const).map((outcome) =>
+        cases.resolveAppeal(appeal.id, actor, { outcome, note: '复核完毕' }, {}),
+      ),
+    );
+    assert.equal(appeals.filter((item) => item.status === 'fulfilled').length, 1);
+    const handled = await client.moderationAppeal.findUniqueOrThrow({
+      where: { id: appeal.id },
+      include: { decision: true },
+    });
+    assert.notEqual(handled.status, 'PENDING');
+    assert.equal(handled.decision.active, handled.status === 'UPHELD');
+    assert.equal(await client.auditLog.count({ where: { targetId: appeal.id } }), 1);
+    await verifyAdminAccountLifecycle(prisma, audit);
+    await verifyCampaignRecovery(client, audit, admin.id);
     console.log(
-      '管理后台集成通过：隔离迁移、四类可见性/父级/媒体、用户计数、游标、并发版本、审计回滚、停用分类标签、动态统计',
+      '管理后台集成通过：隔离迁移、四类可见性/父级/媒体、用户计数、游标、并发版本、审计回滚、停用分类标签、动态统计、案件与申诉互斥、邀请和席位变更、通知批次恢复',
     );
   } finally {
     await client.$disconnect();

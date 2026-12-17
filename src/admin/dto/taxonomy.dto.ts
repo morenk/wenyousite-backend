@@ -5,7 +5,9 @@ import {
   IsOptional,
   IsString,
   Matches,
+  Max,
   MaxLength,
+  ValidateIf,
   Min,
   MinLength,
 } from 'class-validator';
@@ -32,13 +34,14 @@ export class CreateManagedTagDto {
   description?: string;
 
   @ApiPropertyOptional({ minimum: 0, default: 0 })
-  @IsOptional()
+  @ValidateIf((_dto, value) => value !== undefined)
   @IsInt()
   @Min(0)
+  @Max(2147483647)
   sortOrder?: number;
 
   @ApiPropertyOptional({ default: true })
-  @IsOptional()
+  @ValidateIf((_dto, value) => value !== undefined)
   @IsBoolean()
   isActive?: boolean;
 
@@ -51,7 +54,7 @@ export class CreateManagedTagDto {
 
 export class UpdateManagedTagDto {
   @ApiPropertyOptional({ minLength: 1, maxLength: 20 })
-  @IsOptional()
+  @ValidateIf((_dto, value) => value !== undefined)
   @IsString()
   @MinLength(1)
   @MaxLength(20)
@@ -70,13 +73,14 @@ export class UpdateManagedTagDto {
   description?: string | null;
 
   @ApiPropertyOptional({ minimum: 0 })
-  @IsOptional()
+  @ValidateIf((_dto, value) => value !== undefined)
   @IsInt()
   @Min(0)
+  @Max(2147483647)
   sortOrder?: number;
 
   @ApiPropertyOptional()
-  @IsOptional()
+  @ValidateIf((_dto, value) => value !== undefined)
   @IsBoolean()
   isActive?: boolean;
 

@@ -190,9 +190,28 @@ export class RedisService implements OnApplicationShutdown {
   async get(key: string) {
     return this.redis.get(key);
   }
+
+  /** 原子读取榜单身份。旧榜可以没有版本，原地 ZREM 则由长度变化识别。 */
+  async rankingState(key: string, readyKey: string) {
+    const result = await this.redis.multi()
+      .get(readyKey)
+      .get(`${readyKey}:revision`)
+      .zcard(key)
+      .exec();
+    if (!result || result.length !== 3 || result.some(([error]) => error !== null)) {
+      throw new Error('Redis ranking state unavailable');
+    }
+    const [[, expected], [, revision], [, size]] = result;
+    if (typeof size !== 'number' || (revision !== null && typeof revision !== 'string')) {
+      throw new Error('Redis ranking state invalid');
+    }
+    return { size, revision, ready: expected === String(size) };
+  }
+
   /** 候选 ZSET 构建成功后再切换；失败不会把半份推荐列表暴露给读者。 */
   async replaceRanking(key: string, readyKey: string, ids: string[]) {
-    const staging = `${key}:building:${randomUUID()}`;
+    const revision = randomUUID();
+    const staging = `${key}:building:${revision}`;
     try {
       for (let index = 0; index < ids.length; index += 500) {
         const chunk = ids.slice(index, index + 500);
@@ -206,6 +225,8 @@ export class RedisService implements OnApplicationShutdown {
       if (ids.length) transaction.rename(staging, key).persist(key);
       else transaction.del(key);
       transaction.set(readyKey, String(ids.length), 'EX', 3600);
+      // 同长度换榜也必须可检测。保留原 ready 值，旧的消费者仍能按长度核验。
+      transaction.set(`${readyKey}:revision`, revision, 'EX', 3600);
       const result = await transaction.exec();
       if (!result || result.some(([error]) => error))
         throw new Error('Redis ranking switch failed');

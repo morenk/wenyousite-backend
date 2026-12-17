@@ -39,3 +39,24 @@ export function createCacheStore(connection: RedisConnectionOptions): Keyv {
   keyv.on('error', () => undefined);
   return keyv;
 }
+
+/** 响应缓存与榜单、队列共享 Redis。按模式失效只需键名，不能让 Keyv 解码其他业务的值。 */
+export async function* cacheKeys(store: Keyv): AsyncGenerator<string> {
+  const adapter = store.store;
+  if (adapter instanceof DisposableKeyvRedis) {
+    for (const client of await adapter.getMasterNodes()) {
+      const pages = client.scanIterator({ MATCH: 'cache:*', TYPE: 'string', COUNT: 100 });
+      for await (const keys of pages) {
+        for (const key of keys) {
+          if (key.startsWith('cache:')) yield key;
+        }
+      }
+    }
+    return;
+  }
+
+  if (!store.iterator) return;
+  for await (const [key] of store.iterator(undefined)) {
+    if (typeof key === 'string') yield key;
+  }
+}

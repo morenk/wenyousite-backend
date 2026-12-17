@@ -16,10 +16,13 @@ export class ThreadRankingService {
 
   async ensureReady() {
     try {
-      const expectedSize = await this.redis.get(SMART_SCORE_READY);
-      if (expectedSize === null || await this.redis.zcard(SMART_SCORE_ZSET) !== Number(expectedSize)) {
+      let state = await this.redis.rankingState(SMART_SCORE_ZSET, SMART_SCORE_READY);
+      if (!state.ready) {
         await this.rebuild();
+        state = await this.redis.rankingState(SMART_SCORE_ZSET, SMART_SCORE_READY);
       }
+      if (!state.ready) throw new Error('Ranking changed during rebuild');
+      return { size: state.size, revision: state.revision };
     } catch {
       throw new ServiceUnavailableException('推荐列表正在恢复，请稍后重试');
     }

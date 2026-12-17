@@ -2,6 +2,12 @@
 
 帖子导出入口统一“导出帖子”，默认显式 `format=HTML`，仅选择 HTML / TXT / Markdown。响应仍为 ZIP；只有 HTTP 413 且 `code=41301` 时提供 `includeMedia=false` 重试，其他 413 不误判。BOTH 和原元信息选项保留兼容，详见[帖子导出](thread-export.md)。Windows 从本仓已提交 OpenAPI 生成并验证，VPS 不代替移动端执行门禁。
 
+## 系统通知及维护公告
+
+`5.45.0-dev.20261215.1` 起，`system` 通知可展示非空字符串 `payload.title` 与独立正文 `content`，无标题沿用原样。只按 `target.kind=thread`、`state=ACTIVE` 与 `target.threadId` 跳转；来源 `campaignId` 没有导航语义。无目标通知仍可读，失效目标只展示历史。移动推送不包含私密标题或正文。
+
+`GET /meta` 可选的 `maintenanceNotice` 只表示当前公告，过期应移除，缺失不影响启动、登录或兼容性检查。该字段不表示注册或内容写入暂停。
+
 Android `/meta.updateUrl` 将兼容迁移到本站固定构建 APK 路由，保留旧 APP HEAD 校验 metadata；不指向 HTML 下载页。Windows 迁移、发布 CLI 与灰度顺序见 [下载网关契约](app-download-gateway.md)，VPS 不代表移动端门禁已执行。
 
 下载次数兼容：默认同一有效浏览器标识每天 3 次、单 IP 总计每天 10 次，按北京时间重置并跨构建累计。现有 APP 无需增加 info 调用、Cookie 或改变文件 URL，可继续直接 HEAD/GET；没有有效 Cookie 时只能按 IP 总次数约束，不等于验证设备唯一。HEAD 可能提前返回 429，GET 仍会最终判定；按 `Retry-After` 等待，`X-Download-Limit-Reason` 可区分 `device_daily_limit`、`ip_daily_limit` 与既有预算/频率限制。获准后中断、Range 和主动重试都计尝试，不能自动无限重试。Windows Flutter 消费端需基于固定契约同步；此文档不代表已执行真机门禁。

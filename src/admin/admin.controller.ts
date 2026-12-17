@@ -1,14 +1,12 @@
 import { Controller, Get, Post, Body, Req, Query } from '@nestjs/common';
-import {
-  ApiCreatedResponse,
-  ApiOkResponse,
-  ApiOperation,
-  ApiQuery,
-  ApiTags,
-} from '@nestjs/swagger';
+import { ApiCreatedResponse, ApiOkResponse, ApiOperation, ApiTags } from '@nestjs/swagger';
 import { FastifyRequest } from 'fastify';
 import { AdminService } from './admin.service';
-import { SendSystemNotificationDto } from './dto/send-system-notification.dto';
+import {
+  NotificationUserSearchDto,
+  SendSystemNotificationDto,
+  SystemNotificationHistoryQueryDto,
+} from './dto/send-system-notification.dto';
 import { AdminAuth } from './admin-auth.decorator';
 import { CurrentUser, CurrentUserPayload } from '../auth/decorators/current-user.decorator';
 import { AdminPolicyService, AdminRole } from '../moderation/admin-policy.service';
@@ -52,25 +50,26 @@ export class AdminController {
   @Post('notifications/system/preview')
   @ApiOperation({ summary: '预览系统通知接收者人数' })
   @ApiCreatedResponse({ type: AdminRecipientCountResponseDto })
-  async previewRecipients(@Body() dto: SendSystemNotificationDto) {
-    return this.adminService.previewRecipients(dto);
+  async previewRecipients(
+    @Body() dto: SendSystemNotificationDto,
+    @CurrentUser() user: CurrentUserPayload,
+  ) {
+    return this.adminService.previewRecipients(dto, user.id);
   }
 
   /** 系统通知发送历史 */
   @Get('notifications/system/history')
   @ApiOperation({ summary: '系统通知发送历史' })
-  @ApiQuery({ name: 'cursor', required: false, description: '分页游标' })
   @ApiOkResponse({ type: AdminSystemNotificationHistoryResponseDto })
-  async getHistory(@Query('cursor') cursor?: string) {
-    return this.adminService.getSystemNotificationHistory(cursor);
+  async getHistory(@Query() query: SystemNotificationHistoryQueryDto) {
+    return this.adminService.getSystemNotificationHistory(query.cursor, query.limit, query.source);
   }
 
   /** 用户搜索（管理员手动选择接收者） */
   @Get('users/search')
   @ApiOperation({ summary: '用户搜索（管理员用）' })
-  @ApiQuery({ name: 'q', required: true, description: '用户名或邮箱关键词' })
   @ApiOkResponse({ type: AdminUserSearchResponseDto })
-  async searchUsers(@Query('q') q: string) {
-    return this.adminService.searchUsers(q);
+  async searchUsers(@Query() query: NotificationUserSearchDto) {
+    return this.adminService.searchUsers(query.q);
   }
 }

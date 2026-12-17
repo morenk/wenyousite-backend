@@ -1,5 +1,7 @@
+import type { default as KeyvRedis, RedisClientType } from '@keyv/redis';
 import { Cache } from 'cache-manager';
 import { CacheService } from './cache.service';
+import { createCacheStore } from './redis-cache';
 import { paginate } from '../common/dto/paginated-result';
 
 describe('CacheService', () => {
@@ -116,6 +118,37 @@ describe('CacheService', () => {
       'cache:threads:list:key-2',
       'cache:threads:list:key-3',
     ]);
+  });
+
+  it('Redis 只扫描响应缓存键名，遇到空页继续，扫描失败不部分删除且下次可恢复', async () => {
+    const store = createCacheStore({ host: 'example.invalid', port: 12345, db: 0 });
+    const adapter = store.store as KeyvRedis<unknown>;
+    const client = adapter.client as RedisClientType;
+    jest.spyOn(adapter, 'getMasterNodes').mockResolvedValue([client]);
+    const scanIterator = jest
+      .spyOn(client, 'scanIterator')
+      .mockImplementation(async function* () {
+        yield ['cache:thread:1', 'other:cache:thread:2'];
+        yield [];
+        yield ['cache:thread:1', 'cache:thread:3::4'];
+      })
+      .mockImplementationOnce(async function* () {
+        yield ['cache:thread:1'];
+        throw new Error('scan failed');
+      });
+    const iterator = jest.spyOn(store, 'iterator');
+    cache.stores = [store];
+    cache.del.mockResolvedValue(undefined);
+
+    await service.delByPattern('*');
+    expect(cache.del).not.toHaveBeenCalled();
+    expect(warn).toHaveBeenCalledWith('批量缓存删除失败 reason=cache_unavailable');
+    await service.delByPattern('*');
+    expect(scanIterator).toHaveBeenCalledWith(
+      expect.objectContaining({ MATCH: 'cache:*', TYPE: 'string' }),
+    );
+    expect(iterator).not.toHaveBeenCalled();
+    expect(cache.del.mock.calls).toEqual([['cache:thread:1'], ['cache:thread:3::4']]);
   });
 
   it('底层 store 不支持 iterator 或遍历失败时安全降级', async () => {

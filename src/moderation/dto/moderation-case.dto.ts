@@ -1,3 +1,4 @@
+import { Transform } from 'class-transformer';
 import { ApiProperty, ApiPropertyOptional } from '@nestjs/swagger';
 import {
   ModerationAppealStatus,
@@ -51,6 +52,7 @@ export class ResolveModerationCaseDto {
   policyCode!: ReportReasonCode;
 
   @ApiProperty({ minLength: 1, maxLength: 500, description: '向被处置用户公开' })
+  @Transform(({ value }) => (typeof value === 'string' ? value.trim() : value))
   @IsString()
   @MinLength(1)
   @MaxLength(500)
@@ -64,7 +66,7 @@ export class ResolveModerationCaseDto {
 
   @ApiPropertyOptional({ format: 'date-time', description: '暂停账号时必填' })
   @IsOptional()
-  @IsDateString()
+  @IsDateString({ strict: true })
   suspendUntil?: string;
 }
 
@@ -74,6 +76,7 @@ export class CreateModerationAppealDto {
   decisionId!: string;
 
   @ApiProperty({ minLength: 10, maxLength: 2000 })
+  @Transform(({ value }) => (typeof value === 'string' ? value.trim() : value))
   @IsString()
   @MinLength(10)
   @MaxLength(2000)
@@ -115,6 +118,7 @@ export class ResolveModerationAppealDto {
   outcome!: 'UPHELD' | 'OVERTURNED';
 
   @ApiProperty({ minLength: 1, maxLength: 1000 })
+  @Transform(({ value }) => (typeof value === 'string' ? value.trim() : value))
   @IsString()
   @MinLength(1)
   @MaxLength(1000)

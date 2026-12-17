@@ -36,6 +36,8 @@
 | GET    | `/auth/sessions`                     | AuthRead | 独立 (60/min) | 获取 Web / 移动端活跃登录终端                                                              |
 | DELETE | `/auth/sessions/:id`                 | AuthRead | 独立 (60/min) | 退出指定登录终端                                                                           |
 
+普通登录、管理员登录验证码和管理员二次验证分别按请求来源及接口限流，每分钟最多 20、10 和 1 次。固定窗口在 Redis 中以毫秒计时。通过限流时的 `X-RateLimit-Reset` 和超限返回 HTTP 429 时的 `Retry-After` 都是当前窗口剩余整秒数，不足一秒向上取整。被限流的请求不会延长窗口。
+
 ## 请求/响应格式
 
 ### 注册第一步：请求验证码
