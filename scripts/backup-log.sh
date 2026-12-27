@@ -30,6 +30,10 @@ backup_log_exit() {
   local status=$1
   trap - EXIT
   backup_stage_end "$status"
+  # Shell 收到中断时可能直接进入 EXIT，跳过正常的阶段收尾。
+  if [ -n "${RESTIC_PENDING_STAGE:-}" ]; then
+    probe_restic_locks "$RESTIC_PENDING_STAGE" "$status" || true
+  fi
   if declare -F backup_cleanup >/dev/null; then backup_cleanup || true; fi
   rm -rf -- "${BACKUP_LOG_DIR:?}" || true
   printf 'backup_operation operation=%s event=finish exit_code=%s elapsed_seconds=%s\n' \

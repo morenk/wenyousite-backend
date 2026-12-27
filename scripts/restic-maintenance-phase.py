@@ -24,6 +24,10 @@ def run(args):
 
         if backup_pending():
             return 75
+        if args.started_file:
+            # 区分尚未启动的直接让行与运行中被打断，后者必须检查原生锁。
+            with open(args.started_file, "x", encoding="utf-8"):
+                pass
         child = subprocess.Popen(args.command, start_new_session=True)
         deadline = time.monotonic() + args.budget
         reason = None
@@ -73,6 +77,7 @@ def run(args):
 if __name__ == "__main__":
     parser = argparse.ArgumentParser()
     parser.add_argument("--intent-lock", required=True)
+    parser.add_argument("--started-file")
     parser.add_argument("--budget", type=int, default=540)
     parser.add_argument("--grace", type=int, default=30)
     parser.add_argument("command", nargs=argparse.REMAINDER)
