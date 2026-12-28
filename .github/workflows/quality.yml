@@ -122,6 +122,7 @@ jobs:
           test -x "$redis_bin"
           printf 'E2E_PG_BIN=%s\nE2E_REDIS_BIN=%s\n' "$pg_bin" "$redis_bin" >> "$GITHUB_ENV"
       - run: pnpm test:backup-reliability:integration
+      - run: pnpm test:integration:bullmq-scheduling
       - name: Enable the Ubuntu bubblewrap namespace profile
         run: |
           # 优先使用发行版 profile；部分 runner 的 apparmor 包尚未包含该文件。

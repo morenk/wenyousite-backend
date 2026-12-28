@@ -78,6 +78,7 @@
     "test:cleanup:integration": "tsx scripts/webe2e-cleanup.integration.ts",
     "e2e:run": "tsx scripts/e2e-runner.ts",
     "test:integration:audio-budget": "tsx scripts/audio-budget.integration.ts",
+    "test:integration:bullmq-scheduling": "tsx scripts/bullmq-scheduling.integration.ts",
     "test:integration:redis-failure": "tsx scripts/e2e-runner.ts --suite=redis-failure",
     "test:e2e:full": "tsx scripts/e2e-runner.ts --full",
     "test:e2e:discussion-fixtures": "tsx scripts/e2e-runner.ts --discussion-fixtures -- node --import tsx scripts/discussion-fixtures.consumer-test.ts",

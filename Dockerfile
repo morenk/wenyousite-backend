@@ -5,6 +5,7 @@ WORKDIR /app
 
 # 安装依赖
 COPY pnpm-lock.yaml pnpm-workspace.yaml package.json ./
+COPY scripts/patches ./scripts/patches
 RUN pnpm install --frozen-lockfile --prod=false
 
 # 复制源码并构建
@@ -20,6 +21,7 @@ WORKDIR /app
 
 # 仅安装生产依赖
 COPY --from=builder /app/package.json /app/pnpm-lock.yaml /app/pnpm-workspace.yaml ./
+COPY --from=builder /app/scripts/patches ./scripts/patches
 RUN pnpm install --frozen-lockfile --prod
 
 # 复制构建产物

@@ -1,0 +1,86 @@
+diff --git a/dist/cjs/classes/job-scheduler.js b/dist/cjs/classes/job-scheduler.js
+index bfc0d5a3e661a29c1a29044b2872839fe1ea9495..8450e8e77a1299e9c24656e7e83ebe16e46e7f58 100644
+--- a/dist/cjs/classes/job-scheduler.js
++++ b/dist/cjs/classes/job-scheduler.js
+@@ -2,7 +2,7 @@
+ Object.defineProperty(exports, "__esModule", { value: true });
+ exports.defaultRepeatStrategy = exports.JobScheduler = void 0;
+ const tslib_1 = require("tslib");
+-const cron_parser_1 = require("cron-parser");
++const cron_parser_1 = require("../../cron-parser.cjs");
+ const job_1 = require("./job");
+ const queue_base_1 = require("./queue-base");
+ const enums_1 = require("../enums");
+diff --git a/dist/cjs/classes/repeat.js b/dist/cjs/classes/repeat.js
+index 0193bb00a642e65d1e17fa1e3eeeb8d085b5dab0..822b5bd2daa558d3612a437cf43eff015e705d44 100644
+--- a/dist/cjs/classes/repeat.js
++++ b/dist/cjs/classes/repeat.js
+@@ -2,7 +2,7 @@
+ Object.defineProperty(exports, "__esModule", { value: true });
+ exports.getNextMillis = exports.Repeat = void 0;
+ const tslib_1 = require("tslib");
+-const cron_parser_1 = require("cron-parser");
++const cron_parser_1 = require("../../cron-parser.cjs");
+ const crypto_1 = require("crypto");
+ const queue_base_1 = require("./queue-base");
+ class Repeat extends queue_base_1.QueueBase {
+diff --git a/dist/cron-parser.cjs b/dist/cron-parser.cjs
+new file mode 100644
+index 0000000000000000000000000000000000000000..432fa8b769ffdedd6f99bbc55a9bcf8f3a84529c
+--- /dev/null
++++ b/dist/cron-parser.cjs
+@@ -0,0 +1,9 @@
++const { CronExpressionParser, CronDayOfWeek, CronFieldCollection, CronExpression } = require('cron-parser');
++// 保留 BullMQ 5 的时区优先级和独立的 nthDayOfWeek，显式 #N 优先。
++exports.parseExpression = (pattern, { currentDate, startDate, endDate, utc, tz, nthDayOfWeek }) => {
++    const options = { currentDate, startDate, endDate, tz: utc ? 'UTC' : tz };
++    const interval = CronExpressionParser.parse(pattern, options);
++    if (!(nthDayOfWeek > 0) || interval.fields.dayOfWeek.nthDay) return interval;
++    const dayOfWeek = new CronDayOfWeek(interval.fields.dayOfWeek.values, { nthDayOfWeek });
++    return new CronExpression(CronFieldCollection.from(interval.fields, { dayOfWeek }), options);
++};
+diff --git a/dist/esm/classes/job-scheduler.js b/dist/esm/classes/job-scheduler.js
+index 1b377879fdfc15d33132a1e25e1aa7e93429c16b..c1d03b574fd982611a901dbc7200cbafd159607f 100644
+--- a/dist/esm/classes/job-scheduler.js
++++ b/dist/esm/classes/job-scheduler.js
+@@ -1,5 +1,5 @@
+ import { __rest } from "tslib";
+-import { parseExpression } from 'cron-parser';
++import { parseExpression } from '../../cron-parser.cjs';
+ import { Job } from './job';
+ import { QueueBase } from './queue-base';
+ import { SpanKind, TelemetryAttributes } from '../enums';
+diff --git a/dist/esm/classes/repeat.js b/dist/esm/classes/repeat.js
+index b91a740c5c0d330e5a04f70fc005048c1a296bf0..5da28235497cc7a5e678d9d58ff675a824e00b98 100644
+--- a/dist/esm/classes/repeat.js
++++ b/dist/esm/classes/repeat.js
+@@ -1,5 +1,5 @@
+ import { __rest } from "tslib";
+-import { parseExpression } from 'cron-parser';
++import { parseExpression } from '../../cron-parser.cjs';
+ import { createHash } from 'crypto';
+ import { QueueBase } from './queue-base';
+ export class Repeat extends QueueBase {
+diff --git a/dist/esm/interfaces/repeat-options.d.ts b/dist/esm/interfaces/repeat-options.d.ts
+index c87919de2b7675fce1888dbe2476c33f0be07826..b28e8995dd958719cfbee1a0ee5a5b9d6ad6e712 100644
+--- a/dist/esm/interfaces/repeat-options.d.ts
++++ b/dist/esm/interfaces/repeat-options.d.ts
+@@ -1,10 +1,16 @@
+-import { ParserOptions } from 'cron-parser';
++type DateType = Date | number | string;
+ /**
+  * Settings for repeatable jobs
+  *
+  * @see {@link https://docs.bullmq.io/guide/jobs/repeatable}
+  */
+-export interface RepeatOptions extends Omit<ParserOptions, 'iterator'> {
++export interface RepeatOptions {
++    currentDate?: DateType;
++    startDate?: DateType;
++    endDate?: DateType;
++    utc?: boolean;
++    tz?: string;
++    nthDayOfWeek?: number;
+     /**
+      * A repeat pattern
+      */
