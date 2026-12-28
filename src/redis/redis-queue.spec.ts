@@ -1,5 +1,5 @@
 import { EventEmitter } from 'node:events';
-import { Job, RedisConnection, Worker } from 'bullmq';
+import { defaultRepeatStrategy, getNextMillis, Job, RedisConnection, Worker } from 'bullmq';
 import Redis, { Command } from 'ioredis';
 import { BoundedRedisQueue, ReconnectRedisWorker } from './redis-queue';
 
@@ -205,5 +205,31 @@ describe('Worker 关闭故障边界', () => {
     expect(primary.sendCommand).not.toHaveBeenCalled();
     expect(primary.disconnect).toHaveBeenCalled();
     expect(standard).toHaveBeenCalledTimes(1);
+  });
+});
+
+describe.each([getNextMillis, defaultRepeatStrategy])('BullMQ Cron 调度 %p', (next) => {
+  const from = Date.parse('2026-01-01T00:00:00Z');
+  const monday = { pattern: '0 9 * * 1', tz: 'Asia/Shanghai' };
+
+  it('保留五段和六段表达式、时区与 UTC 优先级', () => {
+    expect(next(from, monday)).toBe(Date.parse('2026-01-05T01:00:00Z'));
+    expect(next(from, { ...monday, utc: true })).toBe(Date.parse('2026-01-05T09:00:00Z'));
+    expect(next(from, { pattern: '*/15 * * * * *', utc: true })).toBe(from + 15_000);
+  });
+
+  it('保持每月第 N 个指定星期几的语义，显式 #N 优先', () => {
+    const second = { ...monday, nthDayOfWeek: 2 };
+    expect(next(from, second)).toBe(Date.parse('2026-01-12T01:00:00Z'));
+    expect(next(from, { ...second, pattern: '0 9 * * 1#3' })).toBe(
+      Date.parse('2026-01-19T01:00:00Z'),
+    );
+  });
+
+  it('跳过起始日期前的任务，截止日期后不再排期，无效表达式被拒绝', () => {
+    const boundary = '2026-01-06T00:00:00Z';
+    expect(next(from, { ...monday, startDate: boundary })).toBe(Date.parse('2026-01-12T01:00:00Z'));
+    expect(next(from, { ...monday, endDate: '2026-01-02T00:00:00Z' })).toBeUndefined();
+    expect(() => next(from, { pattern: '0 25 * * *' })).toThrow();
   });
 });
