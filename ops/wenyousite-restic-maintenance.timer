@@ -2,8 +2,9 @@
 Description=Retry backup-priority daily restic maintenance
 
 [Timer]
-OnCalendar=*-*-* *:05/10:00 UTC
-RandomizedDelaySec=30s
+OnCalendar=*-*-* *:01/10:00 UTC
+AccuracySec=1s
+RandomizedDelaySec=10s
 Persistent=true
 Unit=wenyousite-restic-maintenance.service
 

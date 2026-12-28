@@ -46,8 +46,9 @@ maintenance_phase() {
     return 75
   fi
   backup_stage_end 0
-  backup_run "$stage" python3 "$SCRIPT_DIR/restic-maintenance-phase.py" \
-    --intent-lock "$RESTIC_INTENT_LOCK" --budget "${WENYOUSITE_MAINTENANCE_PHASE_SECONDS:-540}" \
+  restic_run_checked "$stage" python3 "$SCRIPT_DIR/restic-maintenance-phase.py" \
+    --started-file "$BACKUP_LOG_DIR/$stage.started" --intent-lock "$RESTIC_INTENT_LOCK" \
+    --budget "${WENYOUSITE_MAINTENANCE_PHASE_SECONDS:-540}" \
     --grace "${WENYOUSITE_MAINTENANCE_GRACE_SECONDS:-30}" -- "$@" || status=$?
   exec 9>&-
   case "$status" in

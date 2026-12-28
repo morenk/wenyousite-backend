@@ -51,6 +51,40 @@ acquire_restic_lock() {
   backup_stage_end 0
 }
 
+# 在本机仓库互斥锁内执行。总超时覆盖 list 以及所有 cat，避免阻塞等待的备份。
+probe_restic_locks() {
+  local stage=$1 status=$2 state
+  if ! state=$(python3 "$SCRIPT_DIR/restic-lock-probe.py" 2>/dev/null); then
+    state=probe_failed
+  fi
+  case "$state" in
+    clear|orphan_exclusive|orphan_shared|pid_present|foreign|multiple) ;;
+    *) state=probe_failed ;;
+  esac
+  printf 'restic_lock_check operation=%s stage=%s exit_code=%s state=%s\n' \
+    "$BACKUP_OPERATION" "$stage" "$status" "$state" >&2
+  [ "$state" = clear ]
+}
+
+restic_run_checked() {
+  local stage=$1 status=0
+  RESTIC_PENDING_STAGE=$stage
+  backup_run "$@" || status=$?
+  RESTIC_PENDING_STAGE=
+  if [ "$stage" != remote_backup ] && [ "$status" -eq 75 ] && [ ! -e "$BACKUP_LOG_DIR/$stage.started" ]; then
+    return 75
+  fi
+  # 正常备份不增加仓库请求。维护可能在释放原生锁失败时仍返回成功或延期。
+  if [ "$stage" != remote_backup ] || [ "$status" -ne 0 ]; then
+    if ! probe_restic_locks "$stage" "$status"; then
+      case "$status" in
+        0|75|78) [ "$stage" = remote_backup ] || return 74 ;;
+      esac
+    fi
+  fi
+  return "$status"
+}
+
 restic_backup_files() {
   local tag=$1
   shift
@@ -61,7 +95,7 @@ restic_backup_files() {
     flock -s 7 || return $?
     acquire_restic_lock || return $?
     local status=0
-    backup_run remote_backup restic backup --quiet --host wenyousite --tag "$tag" -- "$@" || status=$?
+    restic_run_checked remote_backup restic backup --quiet --host wenyousite --tag "$tag" -- "$@" || status=$?
     exec 9>&-
     exec 7>&-
     return "$status"

@@ -133,6 +133,10 @@ for timer in \
   [ -f "$BACKEND_DIR/ops/$timer" ] || { echo "缺少定时器: $timer" >&2; exit 1; }
 done
 grep -q '00/10' "$BACKEND_DIR/ops/wenyousite-redis-backup.timer" || { echo "Redis RPO 定时器未给 15 分钟目标留出余量" >&2; exit 1; }
+maintenance_timer="$BACKEND_DIR/ops/wenyousite-restic-maintenance.timer"
+for setting in 'OnCalendar=*-*-* *:01/10:00 UTC' 'AccuracySec=1s' 'RandomizedDelaySec=10s'; do
+  grep -Fxq "$setting" "$maintenance_timer" || { echo "维护重试时间未保留备份窗口: $setting" >&2; exit 1; }
+done
 grep -q 'OnFailure=wenyousite-backup-alert@%n.service' "$BACKEND_DIR/ops/wenyousite-redis-backup.service" || { echo "备份失败未接 SMTP 告警" >&2; exit 1; }
 
 node --test "$SCRIPT_DIR/backup-health-monitor.test.mjs"

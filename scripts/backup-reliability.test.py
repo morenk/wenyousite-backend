@@ -171,6 +171,7 @@ else: sys.exit(91)
         self.assertEqual(result.returncode, 23, result.stderr)
         self.assertFalse((self.root / "state/redis.success").exists())
         self.assertIn("stage=remote_backup event=finish exit_code=23", result.stderr)
+        self.assertIn("stage=remote_backup exit_code=23 state=probe_failed", result.stderr)
         self.assertNotIn("SECRET_URL", result.stderr)
         with open(self.root / "locks/intent", "a") as lock:
             fcntl.flock(lock, fcntl.LOCK_EX | fcntl.LOCK_NB)
@@ -184,13 +185,109 @@ else: sys.exit(91)
         self.assertEqual(result.returncode, 19)
         self.assertFalse((self.root / 'must-not-execute').exists())
 
+    def maintenance(self, mode, **env):
+        write_executable(self.root / "bin/restic", """#!/usr/bin/env python3
+import fcntl, json, os, pathlib, signal, socket, sys, time
+p=pathlib.Path(os.environ["FIXTURE"])
+args=sys.argv[1:]
+mode=os.environ["PROBE_MODE"]
+if args[0]=="check":
+    print("SECRET_DIAGNOSTIC https://example.invalid/private", file=sys.stderr)
+    (p/"ran").touch()
+    if mode=="signal":
+        os.kill(os.getppid(), signal.SIGTERM)
+        time.sleep(.2)
+    if mode.startswith("defer"):
+        signal.signal(signal.SIGINT, lambda *_: sys.exit(0))
+        time.sleep(20)
+    sys.exit(int(os.environ.get("NATIVE_RC", "0")))
+with (p/"locks/repo").open("a") as lock:
+    try: fcntl.flock(lock,fcntl.LOCK_EX | fcntl.LOCK_NB)
+    except BlockingIOError: pass
+    else: (p/"lost-mutex").touch()
+if args==["--no-lock","--no-cache","list","locks"]:
+    if mode=="timeout":
+        signal.signal(signal.SIGTERM, signal.SIG_IGN)
+        (p/"probe-pid").write_text(str(os.getpid()))
+        time.sleep(20)
+    if mode=="multiple": print("b"*64)
+    if mode=="malformed": print("SECRET_URL")
+    elif mode=="error":
+        print("SECRET_URL",file=sys.stderr)
+        sys.exit(33)
+    elif mode not in ("clear","defer-clear","signal"): print("a"*64)
+elif args==["--no-lock","--no-cache","cat","lock","a"*64]:
+    if mode=="bad-json": print("SECRET_URL")
+    else: print(json.dumps({"hostname":"private.foreign" if mode=="foreign" else socket.gethostname(),
+                            "pid":os.getppid() if mode=="live" else 2147483647, "exclusive":mode!="shared",
+                            "username":"SECRET_USER"}))
+else:
+    (p/"unexpected-command").touch()
+    sys.exit(90)
+""")
+        result = subprocess.run(["bash", str(SCRIPTS / "restic-maintenance.sh")],
+                                env={**self.env, "PROBE_MODE": mode, **env}, capture_output=True, text=True, timeout=14)
+        self.assertFalse((self.root / "lost-mutex").exists())
+        self.assertFalse((self.root / "unexpected-command").exists())
+        self.assertNotRegex(result.stdout + result.stderr, r"SECRET|example.invalid|private.foreign|2147483647|a{64}")
+        self.assertEqual(list((self.root / "tmp").iterdir()), [])
+        return result
+
+    def test_lock_classification_prevents_false_success(self):
+        for mode, state in [("dead","orphan_exclusive"), ("shared","orphan_shared"), ("live","pid_present"),
+                            ("foreign","foreign"), ("multiple","multiple"), ("malformed","probe_failed"), ("bad-json","probe_failed"),
+                            ("error","probe_failed")]:
+            with self.subTest(mode=mode):
+                result = self.maintenance(mode)
+                self.assertEqual(result.returncode, 74, result.stderr)
+                self.assertIn("stage=check exit_code=0 state=" + state, result.stderr)
+                self.assertEqual(list((self.root / "state").iterdir()), [])
+
+    def test_failure_exit_preserved_and_repeated_probe_redacted(self):
+        for mode, state in [("dead","orphan_exclusive"), ("error","probe_failed"), ("clear","clear")]:
+            result = self.maintenance(mode, NATIVE_RC="23")
+            self.assertEqual(result.returncode, 23, result.stderr)
+            self.assertIn("exit_code=23 state=" + state, result.stderr)
+        self.assertEqual(list((self.root / "state").iterdir()), [])
+
+    def test_probe_timeout_is_bounded_and_never_stamps(self):
+        result = self.maintenance("timeout")
+        self.assertEqual(result.returncode, 74, result.stderr)
+        self.assertIn("state=probe_failed", result.stderr)
+        self.assertFalse(Path("/proc", (self.root / "probe-pid").read_text()).exists())
+        self.assertEqual(list((self.root / "state").iterdir()), [])
+
+    def test_only_clean_interruption_is_deferred(self):
+        for mode, status, state in [("defer-clear",0,"clear"), ("defer-orphan",74,"orphan_exclusive")]:
+            result = self.maintenance(mode, WENYOUSITE_MAINTENANCE_PHASE_SECONDS="1")
+            self.assertEqual(result.returncode, status, result.stderr)
+            self.assertIn("exit_code=78 state=" + state, result.stderr)
+            self.assertEqual(list((self.root / "state").iterdir()), [])
+
+    def test_waiting_backup_defers_without_repository_requests(self):
+        with (self.root / "locks/intent").open("a") as intent:
+            fcntl.flock(intent, fcntl.LOCK_SH)
+            result = self.maintenance("dead")
+        self.assertEqual(result.returncode, 0, result.stderr)
+        self.assertIn("reason=backup_pending", result.stdout)
+        self.assertNotIn("restic_lock_check", result.stderr)
+        self.assertFalse((self.root / "ran").exists())
+        self.assertEqual(list((self.root / "state").iterdir()), [])
+
+    def test_supervisor_signal_probes_and_preserves_failure(self):
+        result = self.maintenance("signal")
+        self.assertEqual(result.returncode, 130, result.stderr)
+        self.assertIn("exit_code=130 state=clear", result.stderr)
+        self.assertEqual(list((self.root / "state").iterdir()), [])
+
     def test_forced_termination_is_failure_and_never_stamps(self):
-        write_executable(self.root / 'bin/restic', '#!/usr/bin/env python3\nimport signal,time\nsignal.signal(signal.SIGINT,signal.SIG_IGN)\ntime.sleep(30)\n')
+        write_executable(self.root / 'bin/restic', '#!/usr/bin/env python3\nimport signal,time,sys\nif sys.argv[1]=="--no-lock": sys.exit(0)\nsignal.signal(signal.SIGINT,signal.SIG_IGN)\ntime.sleep(30)\n')
         result = subprocess.run(['bash', str(SCRIPTS / 'restic-maintenance.sh')],
                                 env={**self.env, 'WENYOUSITE_MAINTENANCE_PHASE_SECONDS': '1', 'WENYOUSITE_MAINTENANCE_GRACE_SECONDS': '1'},
                                 capture_output=True, text=True, timeout=8)
         self.assertEqual(result.returncode, 76)
         self.assertIn('forced_termination_native_lock_may_remain', result.stderr)
+        self.assertIn('exit_code=76 state=clear', result.stderr)
         self.assertEqual(list((self.root / 'state').iterdir()), [])
 
 

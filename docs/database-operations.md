@@ -118,7 +118,7 @@ systemd 定时器如下，时间均为 UTC：
 | `wenyousite-redis-backup.timer` | 每 10 分钟；15 分钟未成功即告警 |
 | `wenyousite-postgres-physical-backup.timer` | 每天 03:15，周日 full、其余 differential |
 | `wenyousite-postgres-logical-backup.timer` | 每天 04:15 |
-| `wenyousite-restic-maintenance.timer` | 每小时第 05/15/25/35/45/55 分钟重试；同一批准政策每天完成一次 forget、prune、check |
+| `wenyousite-restic-maintenance.timer` | 每小时第 01/11/21/31/41/51 分钟（UTC）重试；同一批准政策每天完成一次 forget、prune、check |
 | `wenyousite-backup-health.timer` | 每 5 分钟检查时间戳、WAL、checksums、pgBackRest 与 AOF |
 | `wenyousite-restore-drill.timer` | 每季度首日，隔离恢复并验证 2 小时 RTO |
 
@@ -180,8 +180,10 @@ DNS、上传或重试耗时。命令原始 stdout/stderr 只进入本轮 0700 �
 也记为延期，不当成完成。如果强制终止或残留子进程无法正常退出，则失败并告警，可能残留
 原生锁；脚本绝不自动 `unlock`、删除原生锁或绕过互斥。
 
-定时器在 Redis 十分钟计划的中间重试，加入最多 30 秒抖动。各已完成阶段以批准文件摘要
-保存每日检查点，下一轮继续未完成的阶段；只有三个阶段均完成才更新 `restic-maintenance.success`。
+定时器在每轮 Redis 计划时间后 1 分钟重试，精度 1 秒，随机延迟最多 10 秒。正常情况下
+距下一轮 Redis 备份约有 9 分钟。若上一轮仍在运行、已有备份等待或系统补触发定时器，
+仍以本机互斥锁与备份意向为准。各已完成阶段以批准文件摘要保存每日检查点，
+下一轮继续未完成的阶段。只有三个阶段均完成才更新 `restic-maintenance.success`。
 延期不刷新任何未完成阶段或整轮成功时间，五分钟巡检仍以 30 小时阈值报告维护逾期。
 
 check 使用 restic 支持的 `--with-cache` 保留受保护的快照、索引和树元数据缓存，降低中止后
@@ -190,6 +192,31 @@ check 使用 restic 支持的 `--with-cache` 保留受保护的快照、索引�
 独立慢速 REST 仓库回归验证真实中止后的锁释放、缓存积累后完整完成，以及热缓存下缺失 pack
 仍报错。线上目录列举或网络若持续慢到无法在备份间隙完成，缓存不能保证收敛；此时保留告警，
 由管理入口评估仓库规模、网络和容量，不能延长 RPO 或伪造维护成功。
+
+### 维护中断与原生锁排查
+
+每个实际启动的维护阶段结束后，以及 Redis 或逻辑备份的远端写入失败时，脚本在释放
+本机仓库互斥锁前执行 `restic --no-lock --no-cache list locks`。只列出一把锁时，
+再以相同只读选项执行 `cat lock`。两次命令共用 8 秒预算。正常备份和启动维护前的
+直接让行不增加远端请求。若整个进程被强杀，下一次远端备份失败或维护阶段结束仍会探测。
+
+在对应 unit 的 journal 中查找 `restic_lock_check`，结合 `stage` 与 `exit_code` 判断中断位置。
+探测不记录原始错误、仓库地址、锁 ID、主机名、PID 或用户名。
+
+| `state` | 含义与处理 |
+| --- | --- |
+| `clear` | 探测时未列出锁。失败仍按原退出码告警，检查原阶段原因。 |
+| `orphan_exclusive` / `orphan_shared` | 单把本机排他锁或共享锁对应的 PID 已不存在。按下方步骤人工复核。 |
+| `pid_present` / `foreign` / `multiple` | 本机 PID 存在、其他主机持锁或有多把锁。核对所有持有者及作业状态，禁止据此清锁。 |
+| `probe_failed` | 探测超时、命令失败、结果异常或无法判断持有者。先核实访问与仓库状态。 |
+
+除 `clear` 外，原本成功或延期的维护阶段按失败退出（74），不刷新对应检查点或整轮成功时间。
+原有失败保留退出码，包括强制终止的 76。检查点未更新时，后续定时任务仍按原审批政策重试。
+
+疑似孤锁必须经管理入口核对相同仓库、锁时间、主机、PID、进程组和其他主机的备份、
+恢复、维护状态。在排除并发、持有本机仓库互斥锁且再次确认锁清单未变化后，另获运维授权
+才可人工处置失效锁。禁止批量强解。处置后核对锁清单、补备结果、远端快照校验和、
+维护检查点与下一轮 `backup_health_success`。
 
 ### 保留政策审阅与显式激活
 

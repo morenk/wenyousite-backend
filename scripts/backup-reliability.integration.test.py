@@ -123,7 +123,7 @@ class NativeResticTests(unittest.TestCase):
         self.assertFalse((self.root / "state/restic-check.success").exists())
 
     @contextlib.contextmanager
-    def slow_repository(self):
+    def slow_repository(self, lock_events=None):
         repo, prefix = self.root / "repo", "/" + self.run_id
         requests = collections.Counter()
         class Handler(http.server.BaseHTTPRequestHandler):
@@ -170,6 +170,9 @@ class NativeResticTests(unittest.TestCase):
                 path = self.target()
                 path.parent.mkdir(parents=True, exist_ok=True)
                 path.write_bytes(self.rfile.read(int(self.headers["Content-Length"])))
+                if lock_events and path.parent.name == "locks":
+                    lock_events[0].set()
+                    lock_events[1].wait(15)
                 self.send_response(200); self.end_headers()
 
             def do_DELETE(self):
@@ -190,6 +193,32 @@ class NativeResticTests(unittest.TestCase):
     def phase(self, env, *command, budget=1):
         return subprocess.run([sys.executable, str(SCRIPTS / "restic-maintenance-phase.py"), "--intent-lock", str(self.root / "locks/intent"),
                                "--budget", str(budget), "--grace", "5", "--", "restic", *command], env=env, capture_output=True, text=True, timeout=20)
+
+    def test_killed_check_leaves_visible_exclusive_lock_for_manual_review(self):
+        # 让测试仓库在落盘后暂缓回复，确定持锁后再杀死本轮的真实 restic 进程。
+        published, resume = threading.Event(), threading.Event()
+        with self.slow_repository(lock_events=(published, resume)) as (env, _):
+            child = subprocess.Popen(["restic", "check"], env=env,
+                                     stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL)
+            try:
+                self.assertTrue(published.wait(10))
+                self.assertIsNone(child.poll())
+            finally:
+                if child.poll() is None:
+                    child.kill()
+                child.wait(timeout=5)
+                resume.set()
+        locks = list((self.root / "repo/locks").iterdir())
+        self.assertEqual(len(locks), 1)
+        self.assertRegex(locks[0].name, r"^[0-9a-f]{64}$")
+        self.assertGreater(locks[0].stat().st_size, 0)
+        result = self.shell()
+        self.assertNotEqual(result.returncode, 0)
+        self.assertIn("state=orphan_exclusive", result.stderr)
+        self.assertNotIn(locks[0].name, result.stdout + result.stderr)
+        self.assertNotIn(str(self.root), result.stdout + result.stderr)
+        self.assertEqual(list((self.root / "repo/locks").iterdir()), locks)
+        self.assertEqual(list((self.root / "state").iterdir()), [])
 
     def test_interrupted_real_check_converges_with_cache_and_unlocks(self):
         for i in range(16): self.snapshot(f"snapshot-{i}", i)
