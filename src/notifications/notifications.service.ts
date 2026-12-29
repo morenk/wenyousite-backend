@@ -3,6 +3,7 @@ import { accessibleThreadWhere, visibleUserWhere, visibleThreadOwnerWhere } from
 import { Injectable } from '@nestjs/common';
 import { ContentRemovalSource, NotificationType, Prisma } from '@prisma/client';
 import { PrismaService } from '../prisma/prisma.service';
+import { beforeRecentCursor, recentCursor } from '../common/recent-cursor';
 import { paginate } from '../common/dto/paginated-result';
 import { publicUserSummarySelect } from '../common/user-summary';
 
@@ -309,9 +310,23 @@ export class NotificationsService {
   }
 
   /** 获取用户通知列表；删除目标保留为不可跳转、已读的历史记录。 */
-  async findAll(userId: string, cursor?: string, limit = 20, types?: string[]) {
+  async findAll(userId: string, cursor?: string, limit = 20, types?: string[], unreadOnly = false) {
     const take = Math.min(limit, 50);
-    const where = await this.historyWhere(userId);
+    let page = await this.page(userId, cursor, take, types, unreadOnly);
+    // 查询后目标仍可能被删除。继续填充直到够一页或确认结束，避免空页锁死加载更多。
+    while (unreadOnly && page.items.length < take && page.pagination.hasMore && page.pagination.cursor) {
+      const next = await this.page(userId, page.pagination.cursor, take - page.items.length, types, true);
+      page = paginate([...page.items, ...next.items], next.pagination);
+    }
+    return page;
+  }
+
+  private async page(userId: string, cursor: string | undefined, take: number,
+    types: string[] | undefined, unreadOnly: boolean) {
+
+    const where = unreadOnly
+      ? await this.unreadEligibleWhere(userId, { isRead: false })
+      : await this.historyWhere(userId);
     if (types && types.length > 0) {
       const aliases = types.flatMap((type): NotificationType[] => {
         if (type === 'new_post') return ['new_post', 'new_floor', 'subthread_created'];
@@ -321,12 +336,13 @@ export class NotificationsService {
       });
       where.type = { in: [...new Set(aliases)] };
     }
+    const previous = unreadOnly && cursor ? beforeRecentCursor(cursor) : null;
     const notifs = await this.prisma.notification.findMany({
-      where,
+      where: previous ? { AND: [where, previous] } : where,
       orderBy: [{ createdAt: 'desc' }, { id: 'desc' }],
       take: take + 1,
-      cursor: cursor ? { id: cursor } : undefined,
-      skip: cursor ? 1 : 0,
+      cursor: !unreadOnly && cursor ? { id: cursor } : undefined,
+      skip: !unreadOnly && cursor ? 1 : 0,
       include: {
         post: {
           select: {
@@ -418,8 +434,9 @@ export class NotificationsService {
       });
     }
 
-    return paginate(normalizedNotifs, {
-      cursor: normalizedNotifs.length > 0 ? normalizedNotifs[normalizedNotifs.length - 1].id : null,
+    const last = notifs.at(-1);
+    return paginate(unreadOnly ? normalizedNotifs.filter((item) => !item.isRead) : normalizedNotifs, {
+      cursor: unreadOnly ? (hasMore && last ? recentCursor(last) : null) : last?.id ?? null,
       hasMore,
     });
   }

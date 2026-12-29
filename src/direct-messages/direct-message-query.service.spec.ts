@@ -122,6 +122,27 @@ describe('DirectMessageQueryService', () => {
     }));
   });
 
+  it('会话详情按本人和稳定顺序定位未读，fromMessageId 含锚点且与其他方向互斥', async () => {
+    prisma.directConversation.findFirst.mockResolvedValueOnce(conversation({ status: 'ACCEPTED' }));
+    prisma.directMessage.findFirst.mockResolvedValueOnce({ id: 'a' });
+    const detail = await service.findById('conversation-1', 'user-2');
+    expect(detail.firstUnreadMessageId).toBe('a');
+    expect(prisma.directMessage.findFirst).toHaveBeenCalledWith(expect.objectContaining({
+      where: expect.objectContaining({ recipientId: 'user-2', readAt: null, conversationId: 'conversation-1' }),
+      orderBy: [{ createdAt: 'asc' }, { id: 'asc' }],
+    }));
+    prisma.directMessage.findUnique.mockResolvedValueOnce(message('a'));
+    prisma.directMessage.findMany.mockResolvedValueOnce([message('a'), message('b')]);
+    const page = await service.findMessages('conversation-1', 'user-2', { fromMessageId: 'a', limit: 1 });
+    expect(page.items[0].id).toBe('a');
+    expect(page.pagination).toEqual({ hasMore: true, cursor: 'a' });
+    const query = prisma.directMessage.findMany.mock.calls[0][0];
+    expect(query.where.OR[1]).toEqual({ createdAt, id: { gte: 'a' } });
+    await expect(service.findMessages('conversation-1', 'user-2', {
+      fromMessageId: 'a', after: 'a', limit: 1,
+    })).rejects.toMatchObject({ errorCode: ErrorCode.INVALID_DIRECT_MESSAGE });
+  });
+
   it('归档箱只查询当前用户已归档的会话', async () => {
     prisma.directConversation.findMany.mockResolvedValue([]);
 

@@ -1,3 +1,4 @@
+import { assertSameQuote, checkQuotedMessage, findDuplicate } from './direct-message-quote';
 import { HttpStatus, Injectable } from '@nestjs/common';
 import { ConfigService } from '@nestjs/config';
 import { Prisma, DirectConversationStatus, MediaPurpose } from '@prisma/client';
@@ -42,9 +43,9 @@ export class DirectMessagesService {
     retry = false,
   ): Promise<DirectConversationStartResponseDto> {
     const input = normalizeDirectMessageInput(dto);
-    const duplicate = await this.findDuplicate(senderId, input.clientRequestId);
+    const duplicate = await findDuplicate(this.prisma, senderId, input.clientRequestId);
     if (duplicate) {
-      if (duplicate.recipientId !== dto.recipientId) {
+      if (duplicate.recipientId !== dto.recipientId || duplicate.replyToMessageId) {
         throw this.invalidMessage('幂等键已用于其他接收方');
       }
       return this.startResponse(duplicate.conversationId, duplicate.id, senderId);
@@ -102,8 +103,8 @@ export class DirectMessagesService {
         return this.initiate(senderId, dto, true);
       }
       if (this.isUniqueConflict(error)) {
-        const duplicateAfterRace = await this.findDuplicate(senderId, input.clientRequestId);
-        if (duplicateAfterRace) {
+        const duplicateAfterRace = await findDuplicate(this.prisma, senderId, input.clientRequestId);
+        if (duplicateAfterRace && duplicateAfterRace.recipientId === dto.recipientId && !duplicateAfterRace.replyToMessageId) {
           return this.startResponse(
             duplicateAfterRace.conversationId,
             duplicateAfterRace.id,
@@ -117,10 +118,11 @@ export class DirectMessagesService {
 
   async send(conversationId: string, senderId: string, dto: CreateDirectMessageDto) {
     const input = normalizeDirectMessageInput(dto);
-    const duplicate = await this.findDuplicate(senderId, input.clientRequestId);
+    const duplicate = await findDuplicate(this.prisma, senderId, input.clientRequestId);
     if (duplicate) {
       if (duplicate.conversationId !== conversationId)
         throw this.invalidMessage('幂等键已用于其他会话');
+      assertSameQuote(duplicate.replyToMessageId, input.replyToMessageId);
       return this.queries.findMessageForUser(duplicate.id, senderId);
     }
 
@@ -363,8 +365,11 @@ export class DirectMessagesService {
     } catch (error) {
       if (this.isUniqueConflict(error, 'media_id')) throw this.mediaAttached();
       if (this.isUniqueConflict(error)) {
-        const duplicate = await this.findDuplicate(senderId, input.clientRequestId);
-        if (duplicate && duplicate.conversationId === conversation.id) return duplicate.id;
+        const duplicate = await findDuplicate(this.prisma, senderId, input.clientRequestId);
+        if (duplicate && duplicate.conversationId === conversation.id) {
+          assertSameQuote(duplicate.replyToMessageId, input.replyToMessageId);
+          return duplicate.id;
+        }
       }
       throw error;
     }
@@ -415,8 +420,11 @@ export class DirectMessagesService {
     } catch (error) {
       if (this.isUniqueConflict(error, 'media_id')) throw this.mediaAttached();
       if (this.isUniqueConflict(error)) {
-        const duplicate = await this.findDuplicate(senderId, input.clientRequestId);
-        if (duplicate && duplicate.conversationId === conversation.id) return duplicate.id;
+        const duplicate = await findDuplicate(this.prisma, senderId, input.clientRequestId);
+        if (duplicate && duplicate.conversationId === conversation.id) {
+          assertSameQuote(duplicate.replyToMessageId, input.replyToMessageId);
+          return duplicate.id;
+        }
       }
       throw error;
     }
@@ -429,6 +437,7 @@ export class DirectMessagesService {
     recipientId: string,
     input: NormalizedDirectMessageInput,
   ) {
+    await checkQuotedMessage(tx, conversationId, input.replyToMessageId);
     const message = await tx.directMessage.create({
       data: {
         conversationId,
@@ -438,6 +447,7 @@ export class DirectMessagesService {
         mediaId: input.mediaId,
         stickerAssetId: input.stickerAssetId,
         clientRequestId: input.clientRequestId,
+        replyToMessageId: input.replyToMessageId,
       },
       select: { id: true, createdAt: true },
     });
@@ -538,13 +548,6 @@ export class DirectMessagesService {
       },
     });
     return count === 2;
-  }
-
-  private async findDuplicate(senderId: string, clientRequestId: string) {
-    return this.prisma.directMessage.findUnique({
-      where: { senderId_clientRequestId: { senderId, clientRequestId } },
-      select: { id: true, conversationId: true, recipientId: true },
-    });
   }
 
   private async assertSendRate(userId: string) {

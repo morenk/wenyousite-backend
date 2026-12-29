@@ -118,7 +118,7 @@ function moduleFor(operation: Operation, disposition: Disposition): string {
   if (id.startsWith('auth')) return 'auth';
   if (id.startsWith('notifications')) return 'notifications';
   if (id.startsWith('users')) return 'users';
-  if (id.startsWith('bookmarks')) return 'social';
+  if (id.startsWith('bookmarks') || id.startsWith('postBookmarks')) return 'social';
   if (id.startsWith('subscriptions')) return 'social';
   if (id.startsWith('threads') || id.startsWith('threadMembers') || id.startsWith('threadTags')) {
     return 'threads';

@@ -75,3 +75,7 @@ Foundation 影响审查：其 README 明确 HTTP API 与错误码由 Backend 维
 ## 主题详情实时互动总数
 
 `ThreadDetailResponseDto` 新增 `bookmarkCount` / `subscriberCount`，来自未注销账号的真实收藏及官方 THREAD 订阅关系；匿名缓存命中也实时读取。个人收藏、订阅接口保持不变。范围、缺字段兼容和索引迁移见[主题底栏互动总数](../thread-action-counts.md)。
+
+## 私有楼层收藏
+
+`GET /post-bookmarks` 只返回本人的可见楼层和楼中楼，按收藏时间和记录 ID 倒序，默认 20 条、最多 50 条，`cursor` 原样传回。`postId` 定位目标，`parentPostId` 非空时直接进入独立讨论。`floorNumber` 指父层编号，`replyNumber` 指回复编号。`preview` 从当前正文生成，不保存副本。仅已发布且本人可见的主题可收藏。楼层、父楼、子贴或主题被删除、权限撤销、相关用户双向拉黑后不再展示。`GET /post-bookmarks/{postId}` 查询本人状态，PUT 同路径幂等收藏。不可见或正文节点均返回 40403。DELETE 同路径只移除本人的记录，即使目标失效也成功。与主题、动态收藏夹和公开资料完全独立。

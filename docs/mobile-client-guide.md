@@ -1,5 +1,7 @@
 # Flutter / 原生移动端接入
 
+[阅读和消息接口](api-contract.md#阅读和消息)增加私人楼层收藏、首页关系、未读筛选和私聊引用。以已提交的 OpenAPI 同步客户端。旧服务无这些字段时沿用既有界面，不能将引用拼进正文或推断未读范围。先获取会话详情中的未读锚点，再按实际展示位置标已读。
+
 帖子导出入口统一“导出帖子”，默认显式 `format=HTML`，仅选择 HTML / TXT / Markdown。响应仍为 ZIP；只有 HTTP 413 且 `code=41301` 时提供 `includeMedia=false` 重试，其他 413 不误判。BOTH 和原元信息选项保留兼容，详见[帖子导出](thread-export.md)。Windows 从本仓已提交 OpenAPI 生成并验证，VPS 不代替移动端执行门禁。
 
 ## 系统通知及维护公告

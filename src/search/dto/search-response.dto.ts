@@ -2,7 +2,7 @@ import { AudioMediaDto } from '../../media/dto/audio-media.dto';
 import { RpIdentityResponseDto, MentionIdentityDisplayDto } from '../../thread-identities/thread-identity.dto';
 import { MediaDisplayResponseDto, MarkdownMediaDisplayResponseDto } from '../../media/dto/media-display.dto';
 import { ApiProperty, ApiPropertyOptional } from '@nestjs/swagger';
-import { HomeThreadListItemResponseDto } from '../../threads/dto/thread-list-response.dto';
+import { ThreadListItemResponseDto } from '../../threads/dto/thread-list-response.dto';
 
 export class SearchUserResponseDto {
   @ApiPropertyOptional({ type: MediaDisplayResponseDto, nullable: true, description: '头像完整 WebP 展示资源；avatar 保留来源身份' })
@@ -31,7 +31,7 @@ class SearchAuthorResponseDto {
   username: string;
 }
 
-export class SearchThreadResponseDto extends HomeThreadListItemResponseDto {
+export class SearchThreadResponseDto extends ThreadListItemResponseDto {
   @ApiPropertyOptional({
     type: Number,
     description: '仅说明本次查询的标题相关度；客户端不得作为稳定业务字段依赖',

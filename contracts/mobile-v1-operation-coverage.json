@@ -1,9 +1,9 @@
 {
   "schemaVersion": 1,
-  "contractVersion": "5.46.0-dev.20261217.1",
+  "contractVersion": "5.47.0-dev.20261229.1",
   "counts": {
-    "total": 271,
-    "v1": 126,
+    "total": 275,
+    "v1": 130,
     "deferred": 66,
     "notApplicable": 75,
     "infrastructure": 4
@@ -486,6 +486,38 @@
       "operationId": "bookmarksRemove",
       "method": "DELETE",
       "path": "/api/v1/bookmarks/{id}",
+      "module": "social",
+      "disposition": "v1",
+      "status": "planned"
+    },
+    {
+      "operationId": "postBookmarksFindAll",
+      "method": "GET",
+      "path": "/api/v1/post-bookmarks",
+      "module": "social",
+      "disposition": "v1",
+      "status": "planned"
+    },
+    {
+      "operationId": "postBookmarksStatus",
+      "method": "GET",
+      "path": "/api/v1/post-bookmarks/{postId}",
+      "module": "social",
+      "disposition": "v1",
+      "status": "planned"
+    },
+    {
+      "operationId": "postBookmarksSave",
+      "method": "PUT",
+      "path": "/api/v1/post-bookmarks/{postId}",
+      "module": "social",
+      "disposition": "v1",
+      "status": "planned"
+    },
+    {
+      "operationId": "postBookmarksRemove",
+      "method": "DELETE",
+      "path": "/api/v1/post-bookmarks/{postId}",
       "module": "social",
       "disposition": "v1",
       "status": "planned"

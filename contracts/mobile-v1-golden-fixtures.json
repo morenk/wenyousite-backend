@@ -1,7 +1,7 @@
 {
   "contract": "wenyousite-mobile-v1",
   "version": 1,
-  "contractVersion": "5.46.0-dev.20261217.1",
+  "contractVersion": "5.47.0-dev.20261229.1",
   "description": "后端与 Flutter 共同消费的移动端 V1 协议旅程；固定状态转换，不固定界面截图。",
   "compatibility": [
     {
@@ -663,6 +663,34 @@
       "businessCode": 40002,
       "expectedKind": "optimisticLockConflict",
       "automaticRetry": false
+    }
+  ],
+  "readingAndMessages": [
+    {
+      "id": "unread-page-after-delete",
+      "query": { "unreadOnly": true, "type": "reply" },
+      "expected": "reuseOpaqueCursor"
+    },
+    {
+      "id": "private-reply-bookmark",
+      "postId": "reply-a",
+      "parentPostId": "floor-a",
+      "expected": "openReplyWithinParent"
+    },
+    {
+      "id": "recalled-quote",
+      "replyTo": { "id": "message-a", "senderId": "user-a", "isRecalled": true, "contentPreview": null },
+      "expected": "noCachedOriginal"
+    },
+    {
+      "id": "first-unread-outside-latest-page",
+      "firstUnreadMessageId": "message-a",
+      "query": { "fromMessageId": "message-a" },
+      "expected": "inclusiveAnchorBeforeMarkRead"
+    },
+    {
+      "id": "guest-home-card",
+      "absentFields": ["isParticipating", "isSubscribed"]
     }
   ],
   "unknownEnums": [

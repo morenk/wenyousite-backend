@@ -4,6 +4,7 @@ import { ErrorCode } from '../common/exceptions/error-codes';
 import { CreateDirectMessageDto } from './dto/direct-message.dto';
 
 export interface NormalizedDirectMessageInput {
+  replyToMessageId?: string;
   content: string | null;
   mediaId: string | null;
   stickerAssetId: string | null;
@@ -31,5 +32,8 @@ export function normalizeDirectMessageInput(
       HttpStatus.BAD_REQUEST,
     );
   }
-  return { content, mediaId, stickerAssetId, clientRequestId: dto.clientRequestId };
+  return {
+    content, mediaId, stickerAssetId, clientRequestId: dto.clientRequestId,
+    ...(dto.replyToMessageId ? { replyToMessageId: dto.replyToMessageId } : {}),
+  };
 }

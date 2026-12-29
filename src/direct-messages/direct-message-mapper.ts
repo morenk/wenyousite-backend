@@ -17,6 +17,12 @@ export type RoutingConversation = Prisma.DirectConversationGetPayload<{
 }>;
 
 export const directMessageSelect = {
+  replyToMessage: {
+    select: {
+      id: true, conversationId: true, senderId: true, content: true,
+      mediaId: true, stickerAssetId: true, recalledAt: true,
+    },
+  },
   id: true,
   conversationId: true,
   senderId: true,
@@ -97,6 +103,19 @@ export function canonicalDirectUserPair(userId: string, otherUserId: string) {
 }
 
 export function mapDirectMessage(message: DirectMessageRecord) {
+  const original = message.replyToMessage;
+  const replyTo = !message.recalledAt && original?.conversationId === message.conversationId
+    ? {
+        id: original.id,
+        senderId: original.senderId,
+        isRecalled: Boolean(original.recalledAt),
+        contentPreview: original.recalledAt
+          ? null
+          : original.content
+            ? formatDirectMessagePreview(original.content)
+            : original.stickerAssetId ? '[表情]' : original.mediaId ? '[图片]' : null,
+      }
+    : null;
   const sticker = message.recalledAt ? null : message.sticker;
   const stickerResponse = sticker ? { ...sticker, mediumUrl: sticker.url } : null;
   const media = message.media
@@ -111,6 +130,7 @@ export function mapDirectMessage(message: DirectMessageRecord) {
       }
     : null;
   return {
+    replyTo,
     id: message.id,
     conversationId: message.conversationId,
     senderId: message.senderId,

@@ -33,6 +33,15 @@ export const threadListCardIncludeFor = (viewerId?: string) => ({
   ...countMembersAndPosts(viewerId),
 } satisfies Prisma.ThreadInclude);
 
+// 仅首页批量投影当前用户的关系，不能把会员或订阅明细传给客户端。
+export const homeCardIncludeFor = (userId?: string) => ({
+  ...threadListCardIncludeFor(userId),
+  ...(userId ? {
+    members: { where: { userId, playerMarked: true }, select: { id: true } },
+    subscriptions: { where: { userId, type: 'THREAD' as const }, select: { id: true } },
+  } : {}),
+} satisfies Prisma.ThreadInclude);
+
 export const threadListCardInclude = threadListCardIncludeFor();
 
 export type ThreadListCardRow = Prisma.ThreadGetPayload<{
@@ -112,4 +121,17 @@ export async function resolveThreadListCards(prisma: PrismaService, threads: Thr
     }
   }
   return cards;
+}
+
+export async function resolveHomeCards(
+  prisma: PrismaService,
+  rows: (ThreadListCardRow & { members?: { id: string }[]; subscriptions?: { id: string }[] })[],
+  userId?: string,
+) {
+  const cards = await resolveThreadListCards(prisma, rows);
+  return userId ? cards.map((card, index) => ({
+    ...card,
+    isParticipating: Boolean(rows[index].members?.length),
+    isSubscribed: Boolean(rows[index].subscriptions?.length),
+  })) : cards;
 }

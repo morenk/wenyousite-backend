@@ -94,6 +94,101 @@ async function seed() {
     messages: { create: { id: `${prefix}message`, senderId: a, recipientId: b, content: '历史私聊', clientRequestId: randomUUID() } },
   } });
 }
+async function readingAndMessages() {
+  const saved = '/post-bookmarks';
+  await request(undefined, saved, 'GET', undefined, 401);
+  await request(a, saved + '/' + c + '-body', 'PUT', undefined, 404);
+  for (const id of [floor(b), prefix + 'hidden-parent-reply', floor(c)]) {
+    const route = saved + '/' + id;
+    assert.equal((await request(a, route)).data.isBookmarked, false);
+    for (let i = 0; i < 2; i++) assert.equal((await request(a, route, 'PUT')).data.isBookmarked, true);
+    assert.equal((await request(b, route)).data.isBookmarked, false);
+  }
+  const first = await request(a, saved + '?limit=2');
+  assert.equal(first.data.length, 2);
+  const last = await request(a, saved + '?limit=2&cursor=' + first.meta.cursor);
+  assert.equal(last.data.length, 1);
+  assert.equal([...first.data, ...last.data].find((x) => x.parentPostId).parentPostId, floor(b));
+  assert.equal((await request(c, saved)).data.length, 0);
+  // 私密主题的成员资格和子贴状态必须按每次访问重算。
+  const privateThread = key('private');
+  const privateSub = key('privateSub');
+  const privateFloor = key('privateFloor');
+  await db.thread.create({ data: {
+    id: privateThread, title: '私密阅读', ownerId: a, visibility: 'PRIVATE', published: true, publishedAt: new Date(),
+    members: { create: [{ userId: a, role: 'OWNER' }, { userId: b, role: 'PARTICIPANT' }] },
+    subthreads: { create: { id: privateSub, title: '私密子贴' } },
+  } });
+  await db.post.create({ data: {
+    id: privateFloor, threadId: privateThread, subthreadId: privateSub, authorId: a,
+    floorNumber: 1, content: '私密正文',
+  } });
+  await request(b, saved + '/' + privateFloor, 'PUT');
+  assert.equal((await request(b, saved)).data.length, 1);
+  await db.subthread.update({ where: { id: privateSub }, data: { deletedAt: new Date() } });
+  assert.equal((await request(b, saved)).data.length, 0);
+  await db.subthread.update({ where: { id: privateSub }, data: { deletedAt: null } });
+  await db.threadMember.delete({ where: { threadId_userId: { threadId: privateThread, userId: b } } });
+  assert.equal((await request(b, saved)).data.length, 0);
+  await request(b, saved + '/' + privateFloor, 'GET', undefined, 404);
+  await request(b, saved + '/' + privateFloor, 'PUT', undefined, 404);
+  await request(b, saved + '/' + privateFloor, 'DELETE');
+
+  await db.subscription.create({ data: { userId: a, threadId: thread(c), type: 'THREAD' } });
+  const home = '/threads?sort=newest&limit=50';
+  const card = (await request(a, home)).data.find((item: any) => item.id === thread(c));
+  assert(card.isParticipating && card.isSubscribed);
+  const publicPage = await request(undefined, home);
+  assert(publicPage.data.every((item: any) => !('isSubscribed' in item || 'isParticipating' in item)));
+  await db.subscription.deleteMany({ where: { userId: a, threadId: thread(c) } });
+
+  await db.notification.createMany({ data: Array.from({ length: 22 }, (_, i) => ({
+    userId: c, type: 'system' as const, content: '测试通知 ' + i,
+  })) });
+  const unreadPath = '/notifications?unreadOnly=true&type=system';
+  const unread = await request(c, unreadPath);
+  assert.equal(unread.data.length, 20);
+  assert(unread.data.every((item: any) => !item.isRead && item.type === 'system'));
+  await request(c, '/notifications/' + unread.data[19].id, 'PATCH', { isRead: true });
+  const more = unreadPath + '&cursor=' + unread.meta.cursor;
+  assert.equal((await request(c, more)).data.length, 2);
+  await request(c, '/notifications/' + unread.data[19].id, 'DELETE');
+  assert.equal((await request(c, more)).data.length, 2);
+  await request(c, '/notifications?unreadOnly=abc', 'GET', undefined, 400);
+
+  const [firstUserId, secondUserId] = [a, c].sort();
+  const dm = key('chat');
+  const message = key('quoted');
+  const baseTime = Date.now() - 60_000;
+  await db.directConversation.create({ data: {
+    id: dm, firstUserId, secondUserId, requesterId: c, recipientId: a, status: 'ACCEPTED',
+    participants: { create: [{ userId: a }, { userId: c }] },
+    messages: { create: Array.from({ length: 34 }, (_, i) => ({
+      id: i ? key('msg' + i) : message, content: '测试私聊 ' + i,
+      senderId: c, recipientId: a, clientRequestId: randomUUID(), createdAt: new Date(baseTime + i),
+    })) },
+  } });
+  const path = '/direct-conversations/' + dm;
+  const messages = path + '/messages';
+  assert.equal((await request(a, path)).data.firstUnreadMessageId, message);
+  assert.equal((await request(a, messages + '?fromMessageId=' + message)).data[0].id, message);
+  await request(b, messages, 'GET', undefined, 404);
+  const payload = { clientRequestId: randomUUID(), content: '回复内容', replyToMessageId: message };
+  const answer = await request(a, messages, 'POST', payload, 201);
+  assert.equal(answer.data.replyTo.contentPreview, '测试私聊 0');
+  assert.equal((await request(a, messages, 'POST', payload, 201)).data.id, answer.data.id);
+  await request(a, messages, 'POST', { ...payload, replyToMessageId: key('msg1') }, 400);
+  const other = key('other');
+  await db.directMessage.create({ data: { id: other, content: '其他会话', senderId: b, recipientId: a,
+    conversationId: prefix + 'dm', clientRequestId: randomUUID() } });
+  await request(a, messages, 'POST', { ...payload, clientRequestId: randomUUID(), replyToMessageId: other }, 400);
+  await db.directMessage.delete({ where: { id: other } });
+  await request(c, '/direct-messages/' + message, 'DELETE');
+  const quote = (await request(a, messages)).data.find((item: any) => item.id === answer.data.id).replyTo;
+  assert(quote.isRecalled && quote.contentPreview === null);
+  await request(a, messages, 'POST', { ...payload, clientRequestId: randomUUID() }, 400);
+}
+
 async function hiddenMatrix(viewer: string, hidden: string) {
   for (const path of [`/users/${hidden}`, `/threads/${thread(hidden)}`, `/subthreads/${sub(hidden)}`, `/direct-conversations/${prefix}dm`, `/direct-conversations/${prefix}dm/messages`, `/direct-conversations/by-user/${hidden}`]) {
     await request(viewer, path, 'GET', undefined, 404);
@@ -113,6 +208,7 @@ async function hiddenMatrix(viewer: string, hidden: string) {
 async function run() {
   await verifyIsolatedEnvironment();
   await seed();
+  await readingAndMessages();
   // Warm anonymous cache, including C's default BODY written by B.
   await request(undefined, `/threads/${thread(b)}`);
   await request(undefined, `/threads/${thread(c)}`);
@@ -125,6 +221,12 @@ async function run() {
   await request(a, `/threads/${thread(b)}/like`, 'POST', undefined, 201);
   await request(a, `/users/me/block/${b}`, 'POST', undefined, 201);
   await hiddenMatrix(a, b);
+  const saved = await request(a, '/post-bookmarks');
+  assert.deepEqual(saved.data.map((item: any) => item.postId), [floor(c)]);
+  await request(a, '/post-bookmarks/' + floor(b), 'GET', undefined, 404);
+  await request(a, '/post-bookmarks/' + floor(b), 'PUT', undefined, 404);
+  await request(a, '/post-bookmarks/' + floor(b), 'DELETE');
+  await request(a, '/post-bookmarks/' + floor(b), 'DELETE');
   await hiddenMatrix(b, a);
   await request(c, `/users/${b}`);
   await request(c, `/threads/${thread(b)}`);
@@ -205,6 +307,7 @@ async function run() {
   assert.equal(await db.userFollow.count({ where: { followerId: a, followingId: b } }), 0);
   // 删除发生在消费之前：保留 Outbox 历史，但失效源内容必须正常结束而非永久重试。
   await db.thread.update({ where: { id: thread(c) }, data: { deletedAt: new Date() } });
+  assert.equal((await request(a, '/post-bookmarks')).data.length, 0);
   const staleEvent = await db.domainOutbox.create({ data: {
     eventType: 'post.created', aggregateType: 'post', aggregateId: floor(c),
     eventKey: `${prefix}:deleted-source`,

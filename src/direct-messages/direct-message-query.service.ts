@@ -66,7 +66,18 @@ export class DirectMessageQueryService {
     });
     if (!conversation) throw this.conversationNotFound();
 
-    return mapDirectConversation(conversation, userId, false);
+    const mapped = mapDirectConversation(conversation, userId, false);
+    const firstUnread = mapped.unreadCount > 0
+      ? await this.prisma.directMessage.findFirst({
+          where: {
+            conversationId: id, recipientId: userId, readAt: null,
+            conversation: { status: 'ACCEPTED', ...visibleConversationWhere(userId) },
+          },
+          orderBy: [{ createdAt: 'asc' }, { id: 'asc' }],
+          select: { id: true },
+        })
+      : null;
+    return { ...mapped, firstUnreadMessageId: firstUnread?.id ?? null };
   }
 
   async findByOtherUser(userId: string, otherUserId: string) {
@@ -111,15 +122,16 @@ export class DirectMessageQueryService {
 
   async findMessages(conversationId: string, userId: string, query: DirectMessageQueryDto) {
     await this.assertParticipant(conversationId, userId);
-    if (query.cursor && query.after) {
+    if ([query.cursor, query.after, query.fromMessageId].filter(Boolean).length > 1) {
       throw new BusinessException(
         ErrorCode.INVALID_DIRECT_MESSAGE,
-        'cursor 与 after 不能同时使用',
+        'cursor、after 与 fromMessageId 不能同时使用',
         HttpStatus.BAD_REQUEST,
       );
     }
 
-    const anchorId = query.cursor ?? query.after;
+    const ascending = Boolean(query.after || query.fromMessageId);
+    const anchorId = query.cursor ?? query.after ?? query.fromMessageId;
     const anchor = anchorId
       ? await this.prisma.directMessage.findUnique({
           where: { id: anchorId },
@@ -136,11 +148,11 @@ export class DirectMessageQueryService {
 
     const take = Math.min(query.limit ?? 30, 50);
     const boundary: Prisma.DirectMessageWhereInput = anchor
-      ? query.after
+      ? ascending
         ? {
             OR: [
               { createdAt: { gt: anchor.createdAt } },
-              { createdAt: anchor.createdAt, id: { gt: anchor.id } },
+              { createdAt: anchor.createdAt, id: query.fromMessageId ? { gte: anchor.id } : { gt: anchor.id } },
             ],
           }
         : {
@@ -150,7 +162,6 @@ export class DirectMessageQueryService {
             ],
           }
       : {};
-    const ascending = Boolean(query.after);
     const messages = await this.prisma.directMessage.findMany({
       where: { conversationId, conversation: visibleConversationWhere(userId), ...boundary },
       orderBy: [

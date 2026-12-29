@@ -72,3 +72,9 @@ NEW ──互相关注──> ACCEPTED
 - 私聊图片沿用媒体模块的 10 MB 上传、MIME 校验和公开 URL；表情资产使用表情模块规范化后的 WebP。客户端必须提示用户不要发送敏感图片；收到的陌生请求图片和表情应在点击前不加载。
 - 未撤回私聊消息的图片计入媒体存活引用；拒绝、取消或撤回会释放关系。已完成对象在规范化引用账本建立前仍保守保留，当前不会因一次字符串扫描结果被自动硬删。
 - 私聊 Outbox、BullMQ/FCM data payload 和推送文案只携带必要的用户、会话、消息 ID 与固定提示，不携带完整正文或邀请 token；不为传送门预抓取目标或建立独立缓存。
+
+## 引用和首条未读
+
+只允许向已接受会话的 `/direct-conversations/{id}/messages` 发送可选 `replyToMessageId`，原消息必须在本会话且未撤回。空正文规则不变，幂等重试不能切换引用。不存在、跨会话和撤回的引用同样返回 400。`replyTo` 最多一层，原文由服务按当前权限重新读取，不保存附件 URL 和正文快照。原消息撤回时 `isRecalled=true` 且 `contentPreview=null`，当前消息撤回则移除引用。
+
+`GET /direct-conversations/{id}` 仅在详情给出 `firstUnreadMessageId`，无有效未读时为 null。进入会话应先保留这个锚点。若锚点不在最新页，可用 `GET /direct-conversations/{id}/messages?fromMessageId=...` 包含锚点按正序加载，后续通过 `after` 加载更新消息，通过 `cursor` 向前加载历史。三个参数互斥，锚点须属于本会话。仅将用户实际看到的消息作为 `throughMessageId`，不能因加载未读而将整页标为已读。
