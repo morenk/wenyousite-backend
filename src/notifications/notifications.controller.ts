@@ -1,4 +1,4 @@
-import { Controller, Get, Post, Patch, Delete, Param, Query, Req, Body } from '@nestjs/common';
+import { ParseBoolPipe, Controller, Get, Post, Patch, Delete, Param, Query, Req, Body } from '@nestjs/common';
 import {
   ApiTags,
   ApiOperation,
@@ -29,22 +29,24 @@ export class NotificationsController {
   @Get()
   @AuthRead()
   @ApiOperation({ summary: '通知列表' })
-  @ApiQuery({ name: 'cursor', required: false, description: '分页游标（上一页最后一条通知 ID）' })
+  @ApiQuery({ name: 'cursor', required: false, description: '原样回传上一页游标，变更筛选后重置。仅未读模式使用不透明游标' })
   @ApiQuery({
     name: 'type',
     required: false,
     description: '按类型过滤，逗号分隔，如 type=mention,reply',
   })
+  @ApiQuery({ name: 'unreadOnly', required: false, type: Boolean, description: '只返回有效未读，默认 false，可与类型筛选叠加' })
   @ApiCursorPaginatedResponse(NotificationResponseDto, '通知列表（cursor 分页，按时间倒序）')
   @ApiUnauthorizedResponse({ description: '未登录或 Token 无效' })
   async findAll(
     @Req() req: FastifyRequest,
     @Query('cursor') cursor?: string,
     @Query('type') type?: string,
+    @Query('unreadOnly', new ParseBoolPipe({ optional: true })) unreadOnly?: unknown,
   ) {
     const user = req['user'] as { id: string };
     const types = type ? this.normalizeTypes(type) : undefined;
-    return this.notificationsService.findAll(user.id, cursor, 20, types);
+    return this.notificationsService.findAll(user.id, cursor, 20, types, unreadOnly === true);
   }
 
   /** 将旧通知类型映射为新类型，保证前端平滑过渡 */

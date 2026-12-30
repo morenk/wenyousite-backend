@@ -1,5 +1,14 @@
 # API 契约发布流程
 
+## 阅读和消息
+
+兼容版本 `5.47.0-dev.20261229.1` 先发布后端，再接入客户端。既有接口字段、默认参数、Markdown 协议和旧消息均保持兼容。回退客户端可继续使用原接口，回退服务保留新增表和可空外键。
+
+- [私有楼层收藏](modules/bookmarks.md)使用单独的 `/post-bookmarks` 资源，主楼层与楼中楼均按稳定 ID 定位。
+- [首页](modules/threads.md)为登录用户提供本人已参与和整帖订阅状态，非首页场景沿用原卡片。
+- [通知](modules/notifications.md)支持 `unreadOnly`，全部已读仍覆盖所有分组。
+- [私聊](modules/direct-messages.md)发送时可选 `replyToMessageId`，授权读取时提供 `replyTo`。会话详情的 `firstUnreadMessageId` 和消息页的 `fromMessageId` 可定位跨页未读消息。
+
 帖子导出兼容版本 `5.46.0-dev.20261217.1` 新增 HTML ZIP 与独立图片限额错误码，省略 format 的 BOTH 默认不变。Web / Mobile 使用显式 HTML 默认；包结构、静态渲染和重试边界见[帖子导出](thread-export.md)。
 
 ## 站务通知与维护公告

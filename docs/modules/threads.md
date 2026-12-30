@@ -244,3 +244,7 @@ ThreadAccessService.assertAccessible(threadId, userId)
 ## 主题详情实时互动总数
 
 `ThreadDetailResponseDto` 新增 `bookmarkCount` / `subscriberCount`，来自未注销账号的真实收藏及官方 THREAD 订阅关系；匿名缓存命中也实时读取。个人收藏、订阅接口保持不变。范围、缺字段兼容和索引迁移见[主题底栏互动总数](../thread-action-counts.md)。
+
+## 首页关系标记
+
+`GET /threads` 的三种排序都为登录用户返回 `isParticipating`（本人拥有该主题玩家标记）、`isSubscribed`（本人订阅了整个主题，不含仅订阅某一作者）。游客不返回关系字段，私有投影不进入公共缓存。

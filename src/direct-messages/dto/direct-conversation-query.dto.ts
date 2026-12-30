@@ -26,6 +26,11 @@ export class DirectConversationQueryDto {
 }
 
 export class DirectMessageQueryDto {
+  @ApiPropertyOptional({ description: '从指定消息开始正向取一页，包含锚点。与 cursor、after 互斥' })
+  @IsOptional()
+  @IsString()
+  fromMessageId?: string;
+
   @ApiPropertyOptional({ description: '加载此消息之前的历史消息；不能与 after 同时使用' })
   @IsOptional()
   @IsString()

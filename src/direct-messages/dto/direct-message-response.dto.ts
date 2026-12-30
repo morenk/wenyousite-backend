@@ -64,7 +64,24 @@ export class DirectMessageStickerResponseDto extends DirectMessageMediaResponseD
   durationMs!: number;
 }
 
+export class DirectMessageQuoteResponseDto {
+  @ApiProperty()
+  id!: string;
+
+  @ApiProperty()
+  senderId!: string;
+
+  @ApiProperty({ type: String, nullable: true, description: '脱敏纯文本摘要，原消息撤回后为 null' })
+  contentPreview!: string | null;
+
+  @ApiProperty()
+  isRecalled!: boolean;
+}
+
 export class DirectMessageResponseDto {
+  @ApiPropertyOptional({ type: DirectMessageQuoteResponseDto, nullable: true, description: '原消息的一层实时引用，不包含附件地址' })
+  replyTo?: DirectMessageQuoteResponseDto | null;
+
   @ApiProperty()
   id!: string;
 
@@ -121,6 +138,9 @@ export class DirectMessagePreviewResponseDto {
 }
 
 export class DirectConversationResponseDto {
+  @ApiPropertyOptional({ type: String, nullable: true, description: '仅会话详情提供本人最早未读消息 ID，无未读或请求态为 null' })
+  firstUnreadMessageId?: string | null;
+
   @ApiProperty()
   id!: string;
 

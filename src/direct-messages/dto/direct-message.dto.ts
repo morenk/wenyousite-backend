@@ -1,8 +1,14 @@
-import { ApiProperty, ApiPropertyOptional } from '@nestjs/swagger';
+import { ApiProperty, ApiPropertyOptional, OmitType } from '@nestjs/swagger';
 import { IsOptional, IsString, IsUUID, MaxLength } from 'class-validator';
 import { IsCuid } from '../../common/decorators/is-cuid.decorator';
 
 export class CreateDirectMessageDto {
+  @ApiPropertyOptional({ description: '当前已接受会话中未撤回的原消息 ID；不计为消息正文' })
+  @IsOptional()
+  @IsString()
+  @IsCuid()
+  replyToMessageId?: string;
+
   @ApiPropertyOptional({
     maxLength: 1000,
     description: '纯文字正文，保留换行；与 mediaId 至少提供一项；不能和 stickerAssetId 同时提供',
@@ -29,7 +35,7 @@ export class CreateDirectMessageDto {
   clientRequestId!: string;
 }
 
-export class CreateDirectConversationDto extends CreateDirectMessageDto {
+export class CreateDirectConversationDto extends OmitType(CreateDirectMessageDto, ['replyToMessageId'] as const) {
   @ApiProperty({ description: '接收用户 ID' })
   @IsString()
   @IsCuid()

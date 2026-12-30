@@ -113,6 +113,21 @@ describe('DirectMessagesService', () => {
     );
   });
 
+  it('同会话未撤回原消息可被引用，幂等重试不得换引用', async () => {
+    prisma.directConversation.findUnique.mockResolvedValue(routingConversation({ status: 'ACCEPTED' }));
+    const input = { content: '回复', clientRequestId: requestId, replyToMessageId: 'original' };
+    prisma.directMessage.findFirst.mockResolvedValueOnce(null).mockResolvedValueOnce({ id: 'original' });
+    await expect(service.send('c1', 'u1', input)).rejects.toMatchObject({ errorCode: ErrorCode.INVALID_DIRECT_MESSAGE });
+    expect(prisma.directMessage.create).not.toHaveBeenCalled();
+    expect(prisma.directMessage.findFirst.mock.calls[0][0].where).toEqual({
+      id: 'original', conversationId: 'c1', recalledAt: null,
+    });
+    await service.send('c1', 'u1', input);
+    expect(prisma.directMessage.create.mock.calls[0][0].data.replyToMessageId).toBe('original');
+    prisma.directMessage.findUnique.mockResolvedValueOnce({ id: 'm1', conversationId: 'c1', replyToMessageId: 'elsewhere' });
+    await expect(service.send('c1', 'u1', input)).rejects.toMatchObject({ errorCode: ErrorCode.INVALID_DIRECT_MESSAGE });
+  });
+
   it('非互关用户发起私聊时创建待处理请求和唯一首条消息', async () => {
     prisma.directConversation.findUnique.mockResolvedValue(null);
     prisma.directConversation.create.mockResolvedValue({ id: 'c1' });

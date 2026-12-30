@@ -94,6 +94,15 @@
 | PATCH | `/bookmarks/{id}` | authenticated | 移动收藏到其他收藏夹 |
 | DELETE | `/bookmarks/{id}` | authenticated | 取消收藏 |
 
+## Post Bookmarks
+
+| 方法 | 路径 | 鉴权 | 说明 |
+|---|---|---|---|
+| GET | `/post-bookmarks` | authenticated | 我的私有楼层收藏，仅含当前可见的楼层及楼中楼 |
+| GET | `/post-bookmarks/{postId}` | authenticated | 本人对指定楼层的收藏状态 |
+| PUT | `/post-bookmarks/{postId}` | authenticated | 收藏楼层或楼中楼，重复请求不改变收藏时间 |
+| DELETE | `/post-bookmarks/{postId}` | authenticated | 取消本人的楼层收藏，目标失效或已取消时同样成功 |
+
 ## Threads
 
 | 方法 | 路径 | 鉴权 | 说明 |

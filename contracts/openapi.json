@@ -6569,7 +6569,7 @@
             "name": "cursor",
             "required": false,
             "in": "query",
-            "description": "分页游标（上一页最后一条通知 ID）",
+            "description": "原样回传上一页游标，变更筛选后重置。仅未读模式使用不透明游标",
             "schema": {
               "type": "string"
             }
@@ -6581,6 +6581,15 @@
             "description": "按类型过滤，逗号分隔，如 type=mention,reply",
             "schema": {
               "type": "string"
+            }
+          },
+          {
+            "name": "unreadOnly",
+            "required": false,
+            "in": "query",
+            "description": "只返回有效未读，默认 false，可与类型筛选叠加",
+            "schema": {
+              "type": "boolean"
             }
           },
           {
@@ -8767,6 +8776,512 @@
         "summary": "取消收藏",
         "tags": [
           "Bookmarks"
+        ],
+        "x-auth-mode": "authenticated"
+      }
+    },
+    "/api/v1/post-bookmarks": {
+      "get": {
+        "operationId": "postBookmarksFindAll",
+        "parameters": [
+          {
+            "name": "cursor",
+            "required": false,
+            "in": "query",
+            "description": "服务端返回的不透明分页游标；首次请求不传，后续必须原样回传",
+            "schema": {
+              "example": "clxabc123...",
+              "type": "string"
+            }
+          },
+          {
+            "name": "limit",
+            "required": false,
+            "in": "query",
+            "description": "每页条数（默认 20，最大 50）",
+            "schema": {
+              "default": 20,
+              "example": 20,
+              "type": "number"
+            }
+          },
+          {
+            "name": "X-Markdown-Contract-Version",
+            "in": "header",
+            "required": false,
+            "description": "声明 6 以读取原始角色提及源和稳定目标投影；省略/低版本安全降级响应副本，不能回写 v6 正文。服务端全局 Markdown 仍为 5",
+            "schema": {
+              "type": "integer",
+              "enum": [
+                6
+              ]
+            }
+          },
+          {
+            "name": "X-Text-Color-Version",
+            "in": "header",
+            "required": false,
+            "description": "声明 1 读取文本颜色原始源码；缺失只返回安全去色副本，不能覆盖彩色原文。",
+            "schema": {
+              "type": "integer",
+              "enum": [
+                1
+              ]
+            }
+          },
+          {
+            "name": "X-Text-Font-Version",
+            "in": "header",
+            "required": false,
+            "description": "声明 2 读取 v1/v2 混合字体源；1 仅保留 v1，缺失去除两版字体。降级副本不能覆盖未支持字体的原文。颜色能力单独协商。",
+            "schema": {
+              "type": "integer",
+              "enum": [
+                1,
+                2
+              ]
+            }
+          }
+        ],
+        "responses": {
+          "200": {
+            "description": "按收藏时间倒序",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/PostBookmarksFindAll200Response"
+                }
+              }
+            },
+            "headers": {
+              "Vary": {
+                "description": "追加 X-Markdown-Contract-Version 、X-Text-Color-Version 与 X-Text-Font-Version，保留已有 Origin/Accept 等；缓存不得混用能力响应或会话",
+                "schema": {
+                  "type": "string"
+                }
+              },
+              "X-Request-ID": {
+                "$ref": "#/components/headers/XRequestId"
+              },
+              "X-API-Contract-Version": {
+                "$ref": "#/components/headers/XApiContractVersion"
+              }
+            }
+          },
+          "default": {
+            "description": "未在此操作中单独列出的错误响应",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ApiErrorEnvelope"
+                }
+              }
+            },
+            "headers": {
+              "Vary": {
+                "description": "追加 X-Markdown-Contract-Version 、X-Text-Color-Version 与 X-Text-Font-Version，保留已有 Origin/Accept 等；缓存不得混用能力响应或会话",
+                "schema": {
+                  "type": "string"
+                }
+              },
+              "X-Request-ID": {
+                "$ref": "#/components/headers/XRequestId"
+              },
+              "X-API-Contract-Version": {
+                "$ref": "#/components/headers/XApiContractVersion"
+              }
+            }
+          }
+        },
+        "security": [
+          {
+            "bearer": []
+          }
+        ],
+        "summary": "我的私有楼层收藏，仅含当前可见的楼层及楼中楼",
+        "tags": [
+          "Post Bookmarks"
+        ],
+        "x-auth-mode": "authenticated",
+        "x-pagination": "cursor"
+      }
+    },
+    "/api/v1/post-bookmarks/{postId}": {
+      "get": {
+        "operationId": "postBookmarksStatus",
+        "parameters": [
+          {
+            "name": "postId",
+            "required": true,
+            "in": "path",
+            "schema": {
+              "type": "string"
+            }
+          },
+          {
+            "name": "X-Markdown-Contract-Version",
+            "in": "header",
+            "required": false,
+            "description": "声明 6 以读取原始角色提及源和稳定目标投影；省略/低版本安全降级响应副本，不能回写 v6 正文。服务端全局 Markdown 仍为 5",
+            "schema": {
+              "type": "integer",
+              "enum": [
+                6
+              ]
+            }
+          },
+          {
+            "name": "X-Text-Color-Version",
+            "in": "header",
+            "required": false,
+            "description": "声明 1 读取文本颜色原始源码；缺失只返回安全去色副本，不能覆盖彩色原文。",
+            "schema": {
+              "type": "integer",
+              "enum": [
+                1
+              ]
+            }
+          },
+          {
+            "name": "X-Text-Font-Version",
+            "in": "header",
+            "required": false,
+            "description": "声明 2 读取 v1/v2 混合字体源；1 仅保留 v1，缺失去除两版字体。降级副本不能覆盖未支持字体的原文。颜色能力单独协商。",
+            "schema": {
+              "type": "integer",
+              "enum": [
+                1,
+                2
+              ]
+            }
+          }
+        ],
+        "responses": {
+          "200": {
+            "description": "",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/PostBookmarksStatus200Response"
+                }
+              }
+            },
+            "headers": {
+              "Vary": {
+                "description": "追加 X-Markdown-Contract-Version 、X-Text-Color-Version 与 X-Text-Font-Version，保留已有 Origin/Accept 等；缓存不得混用能力响应或会话",
+                "schema": {
+                  "type": "string"
+                }
+              },
+              "X-Request-ID": {
+                "$ref": "#/components/headers/XRequestId"
+              },
+              "X-API-Contract-Version": {
+                "$ref": "#/components/headers/XApiContractVersion"
+              }
+            }
+          },
+          "404": {
+            "description": "楼层不存在或不可见",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ApiErrorEnvelope"
+                }
+              }
+            },
+            "headers": {
+              "Vary": {
+                "description": "追加 X-Markdown-Contract-Version 、X-Text-Color-Version 与 X-Text-Font-Version，保留已有 Origin/Accept 等；缓存不得混用能力响应或会话",
+                "schema": {
+                  "type": "string"
+                }
+              },
+              "X-Request-ID": {
+                "$ref": "#/components/headers/XRequestId"
+              },
+              "X-API-Contract-Version": {
+                "$ref": "#/components/headers/XApiContractVersion"
+              }
+            }
+          },
+          "default": {
+            "description": "未在此操作中单独列出的错误响应",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ApiErrorEnvelope"
+                }
+              }
+            },
+            "headers": {
+              "Vary": {
+                "description": "追加 X-Markdown-Contract-Version 、X-Text-Color-Version 与 X-Text-Font-Version，保留已有 Origin/Accept 等；缓存不得混用能力响应或会话",
+                "schema": {
+                  "type": "string"
+                }
+              },
+              "X-Request-ID": {
+                "$ref": "#/components/headers/XRequestId"
+              },
+              "X-API-Contract-Version": {
+                "$ref": "#/components/headers/XApiContractVersion"
+              }
+            }
+          }
+        },
+        "security": [
+          {
+            "bearer": []
+          }
+        ],
+        "summary": "本人对指定楼层的收藏状态",
+        "tags": [
+          "Post Bookmarks"
+        ],
+        "x-auth-mode": "authenticated"
+      },
+      "put": {
+        "operationId": "postBookmarksSave",
+        "parameters": [
+          {
+            "name": "postId",
+            "required": true,
+            "in": "path",
+            "schema": {
+              "type": "string"
+            }
+          },
+          {
+            "name": "X-Markdown-Contract-Version",
+            "in": "header",
+            "required": false,
+            "description": "声明 6 以读取原始角色提及源和稳定目标投影；省略/低版本安全降级响应副本，不能回写 v6 正文。服务端全局 Markdown 仍为 5",
+            "schema": {
+              "type": "integer",
+              "enum": [
+                6
+              ]
+            }
+          },
+          {
+            "name": "X-Text-Color-Version",
+            "in": "header",
+            "required": false,
+            "description": "声明 1 读取文本颜色原始源码；缺失只返回安全去色副本，不能覆盖彩色原文。",
+            "schema": {
+              "type": "integer",
+              "enum": [
+                1
+              ]
+            }
+          },
+          {
+            "name": "X-Text-Font-Version",
+            "in": "header",
+            "required": false,
+            "description": "声明 2 读取 v1/v2 混合字体源；1 仅保留 v1，缺失去除两版字体。降级副本不能覆盖未支持字体的原文。颜色能力单独协商。",
+            "schema": {
+              "type": "integer",
+              "enum": [
+                1,
+                2
+              ]
+            }
+          }
+        ],
+        "responses": {
+          "200": {
+            "description": "",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/PostBookmarksSave200Response"
+                }
+              }
+            },
+            "headers": {
+              "Vary": {
+                "description": "追加 X-Markdown-Contract-Version 、X-Text-Color-Version 与 X-Text-Font-Version，保留已有 Origin/Accept 等；缓存不得混用能力响应或会话",
+                "schema": {
+                  "type": "string"
+                }
+              },
+              "X-Request-ID": {
+                "$ref": "#/components/headers/XRequestId"
+              },
+              "X-API-Contract-Version": {
+                "$ref": "#/components/headers/XApiContractVersion"
+              }
+            }
+          },
+          "404": {
+            "description": "楼层不存在或不可见",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ApiErrorEnvelope"
+                }
+              }
+            },
+            "headers": {
+              "Vary": {
+                "description": "追加 X-Markdown-Contract-Version 、X-Text-Color-Version 与 X-Text-Font-Version，保留已有 Origin/Accept 等；缓存不得混用能力响应或会话",
+                "schema": {
+                  "type": "string"
+                }
+              },
+              "X-Request-ID": {
+                "$ref": "#/components/headers/XRequestId"
+              },
+              "X-API-Contract-Version": {
+                "$ref": "#/components/headers/XApiContractVersion"
+              }
+            }
+          },
+          "default": {
+            "description": "未在此操作中单独列出的错误响应",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ApiErrorEnvelope"
+                }
+              }
+            },
+            "headers": {
+              "Vary": {
+                "description": "追加 X-Markdown-Contract-Version 、X-Text-Color-Version 与 X-Text-Font-Version，保留已有 Origin/Accept 等；缓存不得混用能力响应或会话",
+                "schema": {
+                  "type": "string"
+                }
+              },
+              "X-Request-ID": {
+                "$ref": "#/components/headers/XRequestId"
+              },
+              "X-API-Contract-Version": {
+                "$ref": "#/components/headers/XApiContractVersion"
+              }
+            }
+          }
+        },
+        "security": [
+          {
+            "bearer": []
+          }
+        ],
+        "summary": "收藏楼层或楼中楼，重复请求不改变收藏时间",
+        "tags": [
+          "Post Bookmarks"
+        ],
+        "x-auth-mode": "authenticated"
+      },
+      "delete": {
+        "operationId": "postBookmarksRemove",
+        "parameters": [
+          {
+            "name": "postId",
+            "required": true,
+            "in": "path",
+            "schema": {
+              "type": "string"
+            }
+          },
+          {
+            "name": "X-Markdown-Contract-Version",
+            "in": "header",
+            "required": false,
+            "description": "声明 6 以读取原始角色提及源和稳定目标投影；省略/低版本安全降级响应副本，不能回写 v6 正文。服务端全局 Markdown 仍为 5",
+            "schema": {
+              "type": "integer",
+              "enum": [
+                6
+              ]
+            }
+          },
+          {
+            "name": "X-Text-Color-Version",
+            "in": "header",
+            "required": false,
+            "description": "声明 1 读取文本颜色原始源码；缺失只返回安全去色副本，不能覆盖彩色原文。",
+            "schema": {
+              "type": "integer",
+              "enum": [
+                1
+              ]
+            }
+          },
+          {
+            "name": "X-Text-Font-Version",
+            "in": "header",
+            "required": false,
+            "description": "声明 2 读取 v1/v2 混合字体源；1 仅保留 v1，缺失去除两版字体。降级副本不能覆盖未支持字体的原文。颜色能力单独协商。",
+            "schema": {
+              "type": "integer",
+              "enum": [
+                1,
+                2
+              ]
+            }
+          }
+        ],
+        "responses": {
+          "200": {
+            "description": "",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/PostBookmarksRemove200Response"
+                }
+              }
+            },
+            "headers": {
+              "Vary": {
+                "description": "追加 X-Markdown-Contract-Version 、X-Text-Color-Version 与 X-Text-Font-Version，保留已有 Origin/Accept 等；缓存不得混用能力响应或会话",
+                "schema": {
+                  "type": "string"
+                }
+              },
+              "X-Request-ID": {
+                "$ref": "#/components/headers/XRequestId"
+              },
+              "X-API-Contract-Version": {
+                "$ref": "#/components/headers/XApiContractVersion"
+              }
+            }
+          },
+          "default": {
+            "description": "未在此操作中单独列出的错误响应",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ApiErrorEnvelope"
+                }
+              }
+            },
+            "headers": {
+              "Vary": {
+                "description": "追加 X-Markdown-Contract-Version 、X-Text-Color-Version 与 X-Text-Font-Version，保留已有 Origin/Accept 等；缓存不得混用能力响应或会话",
+                "schema": {
+                  "type": "string"
+                }
+              },
+              "X-Request-ID": {
+                "$ref": "#/components/headers/XRequestId"
+              },
+              "X-API-Contract-Version": {
+                "$ref": "#/components/headers/XApiContractVersion"
+              }
+            }
+          }
+        },
+        "security": [
+          {
+            "bearer": []
+          }
+        ],
+        "summary": "取消本人的楼层收藏，目标失效或已取消时同样成功",
+        "tags": [
+          "Post Bookmarks"
         ],
         "x-auth-mode": "authenticated"
       }
@@ -35689,6 +36204,15 @@
             }
           },
           {
+            "name": "fromMessageId",
+            "required": false,
+            "in": "query",
+            "description": "从指定消息开始正向取一页，包含锚点。与 cursor、after 互斥",
+            "schema": {
+              "type": "string"
+            }
+          },
+          {
             "name": "cursor",
             "required": false,
             "in": "query",
@@ -39144,7 +39668,7 @@
   "info": {
     "title": "温油站 API",
     "description": "温油站共同创作社区后端接口文档 | [前端接入指南](../docs/frontend-guide.md)",
-    "version": "5.46.0-dev.20261217.1",
+    "version": "5.47.0-dev.20261229.1",
     "contact": {}
   },
   "tags": [
@@ -42267,6 +42791,77 @@
           "folderId"
         ]
       },
+      "PostBookmarkResponseDto": {
+        "type": "object",
+        "properties": {
+          "postId": {
+            "type": "string"
+          },
+          "threadId": {
+            "type": "string"
+          },
+          "subthreadId": {
+            "type": "string"
+          },
+          "threadTitle": {
+            "type": "string"
+          },
+          "subthreadTitle": {
+            "type": "string"
+          },
+          "parentPostId": {
+            "type": "string",
+            "nullable": true,
+            "description": "楼中楼的主楼层 ID"
+          },
+          "floorNumber": {
+            "type": "number",
+            "nullable": true,
+            "description": "主楼层编号；楼中楼返回其父层编号"
+          },
+          "replyNumber": {
+            "type": "number",
+            "nullable": true,
+            "description": "楼中楼编号；主楼层为 null"
+          },
+          "preview": {
+            "type": "string",
+            "description": "当前可见正文的纯文本摘要"
+          },
+          "createdAt": {
+            "type": "string",
+            "format": "date-time",
+            "description": "收藏时间"
+          }
+        },
+        "required": [
+          "postId",
+          "threadId",
+          "subthreadId",
+          "threadTitle",
+          "subthreadTitle",
+          "parentPostId",
+          "floorNumber",
+          "replyNumber",
+          "preview",
+          "createdAt"
+        ]
+      },
+      "PostBookmarkStateResponseDto": {
+        "type": "object",
+        "properties": {
+          "postId": {
+            "type": "string"
+          },
+          "isBookmarked": {
+            "type": "boolean"
+          }
+        },
+        "required": [
+          "postId",
+          "isBookmarked"
+        ]
+      },
       "DraftDefaultSubthreadResponseDto": {
         "type": "object",
         "properties": {
@@ -42500,6 +43095,14 @@
                 "$ref": "#/components/schemas/ThreadCoverMediaResponseDto"
               }
             ]
+          },
+          "isParticipating": {
+            "type": "boolean",
+            "description": "本人具有该主题的玩家身份，游客省略"
+          },
+          "isSubscribed": {
+            "type": "boolean",
+            "description": "本人已订阅整帖，游客省略"
           }
         },
         "required": [
@@ -51716,6 +52319,11 @@
       "DirectConversationResponseDto": {
         "type": "object",
         "properties": {
+          "firstUnreadMessageId": {
+            "type": "string",
+            "nullable": true,
+            "description": "仅会话详情提供本人最早未读消息 ID，无未读或请求态为 null"
+          },
           "id": {
             "type": "string"
           },
@@ -51881,6 +52489,31 @@
           "recipientId"
         ]
       },
+      "DirectMessageQuoteResponseDto": {
+        "type": "object",
+        "properties": {
+          "id": {
+            "type": "string"
+          },
+          "senderId": {
+            "type": "string"
+          },
+          "contentPreview": {
+            "type": "string",
+            "nullable": true,
+            "description": "脱敏纯文本摘要，原消息撤回后为 null"
+          },
+          "isRecalled": {
+            "type": "boolean"
+          }
+        },
+        "required": [
+          "id",
+          "senderId",
+          "contentPreview",
+          "isRecalled"
+        ]
+      },
       "DirectMessageMediaResponseDto": {
         "type": "object",
         "properties": {
@@ -52000,6 +52633,16 @@
       "DirectMessageResponseDto": {
         "type": "object",
         "properties": {
+          "replyTo": {
+            "nullable": true,
+            "description": "原消息的一层实时引用，不包含附件地址",
+            "type": "object",
+            "allOf": [
+              {
+                "$ref": "#/components/schemas/DirectMessageQuoteResponseDto"
+              }
+            ]
+          },
           "id": {
             "type": "string"
           },
@@ -52074,6 +52717,10 @@
       "CreateDirectMessageDto": {
         "type": "object",
         "properties": {
+          "replyToMessageId": {
+            "type": "string",
+            "description": "当前已接受会话中未撤回的原消息 ID；不计为消息正文"
+          },
           "content": {
             "type": "string",
             "maxLength": 1000,
@@ -54574,6 +55221,81 @@
             "properties": {
               "data": {
                 "$ref": "#/components/schemas/BookmarkResponseDto"
+              }
+            }
+          }
+        ]
+      },
+      "PostBookmarksFindAll200Response": {
+        "allOf": [
+          {
+            "$ref": "#/components/schemas/ApiPaginatedSuccessEnvelope"
+          },
+          {
+            "type": "object",
+            "required": [
+              "data"
+            ],
+            "properties": {
+              "data": {
+                "type": "array",
+                "items": {
+                  "$ref": "#/components/schemas/PostBookmarkResponseDto"
+                }
+              }
+            }
+          }
+        ]
+      },
+      "PostBookmarksStatus200Response": {
+        "allOf": [
+          {
+            "$ref": "#/components/schemas/ApiSuccessEnvelope"
+          },
+          {
+            "type": "object",
+            "required": [
+              "data"
+            ],
+            "properties": {
+              "data": {
+                "$ref": "#/components/schemas/PostBookmarkStateResponseDto"
+              }
+            }
+          }
+        ]
+      },
+      "PostBookmarksSave200Response": {
+        "allOf": [
+          {
+            "$ref": "#/components/schemas/ApiSuccessEnvelope"
+          },
+          {
+            "type": "object",
+            "required": [
+              "data"
+            ],
+            "properties": {
+              "data": {
+                "$ref": "#/components/schemas/PostBookmarkStateResponseDto"
+              }
+            }
+          }
+        ]
+      },
+      "PostBookmarksRemove200Response": {
+        "allOf": [
+          {
+            "$ref": "#/components/schemas/ApiSuccessEnvelope"
+          },
+          {
+            "type": "object",
+            "required": [
+              "data"
+            ],
+            "properties": {
+              "data": {
+                "$ref": "#/components/schemas/PostBookmarkStateResponseDto"
               }
             }
           }

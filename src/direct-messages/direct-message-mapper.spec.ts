@@ -56,6 +56,19 @@ describe('direct message mappers', () => {
     expect(canonicalDirectUserPair('u2', 'u1')).toEqual({ firstUserId: 'u1', secondUserId: 'u2' });
   });
 
+  it('不回显跨会话、已撤回或嵌套引用正文', () => {
+    const quoted = { ...message(), id: 'q', content: '测试原文', replyToMessage: message() };
+    const view = (original: object, recalledAt: Date | null = null) => mapDirectMessage(
+      message({ replyToMessage: original, recalledAt }) as never,
+    ).replyTo;
+    expect(view(quoted)).toEqual({ id: 'q', senderId: 'u1', contentPreview: '测试原文', isRecalled: false });
+    expect(view({ ...quoted, recalledAt: createdAt })).toEqual({
+      id: 'q', senderId: 'u1', contentPreview: null, isRecalled: true,
+    });
+    expect(view({ ...quoted, conversationId: 'elsewhere' })).toBeNull();
+    expect(view(quoted, createdAt)).toBeNull();
+  });
+
   it('映射已完成图片的衍生图地址', () => {
     expect(
       mapDirectMessage(

@@ -1,6 +1,6 @@
 {
   "schemaVersion": 1,
-  "contractVersion": "5.46.0-dev.20261217.1",
+  "contractVersion": "5.47.0-dev.20261229.1",
   "cases": [
     {
       "id": "full-animation",

@@ -1,6 +1,6 @@
 {
   "version": 1,
-  "apiContractVersion": "5.46.0-dev.20261217.1",
+  "apiContractVersion": "5.47.0-dev.20261229.1",
   "entryLabel": "导出帖子",
   "clientDefault": "HTML",
   "serverDefault": "BOTH",

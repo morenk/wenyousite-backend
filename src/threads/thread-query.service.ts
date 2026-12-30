@@ -24,6 +24,8 @@ import {
 import {
   resolveThreadListCards,
   threadListCardIncludeFor,
+  homeCardIncludeFor,
+  resolveHomeCards,
   type ThreadListCardRow,
 } from './thread-list-card';
 import { threadCategoryInfoSelect, withThreadCategoryInfo } from '../taxonomy/thread-category-info';
@@ -311,7 +313,7 @@ export class ThreadQueryService {
       take: take + 1,
       cursor: query.cursor ? { id: query.cursor } : undefined,
       skip: query.cursor ? 1 : 0,
-      include: threadListCardIncludeFor(userId),
+      include: homeCardIncludeFor(userId),
     });
 
     const hasMore = threads.length > take;
@@ -319,7 +321,7 @@ export class ThreadQueryService {
 
     await attachPlayerCounts(this.prisma, threads, userId);
 
-    const items = await resolveThreadListCards(this.prisma, threads);
+    const items = await resolveHomeCards(this.prisma, threads, userId);
 
     const result = paginate(items, {
       cursor: items.length > 0 ? items[items.length - 1].id : null,
@@ -389,7 +391,7 @@ export class ThreadQueryService {
       if (missing.length) {
         const rows = await this.prisma.thread.findMany({
           where: { ...where, id: { in: missing } },
-          include: threadListCardIncludeFor(userId),
+          include: homeCardIncludeFor(userId),
         });
         for (const row of rows) cards.set(row.id, row);
       }
@@ -397,7 +399,7 @@ export class ThreadQueryService {
       // 同一楼主的多篇帖子可能一起失效。重新批量核验整页（含已读卡片），不逐条补查。
       if (hasMore && page.length < pageIds.length) continue;
       await attachPlayerCounts(this.prisma, page, userId);
-      const items = await resolveThreadListCards(this.prisma, page);
+      const items = await resolveHomeCards(this.prisma, page, userId);
       return paginate(items, { cursor: hasMore ? String(consumed + page.length) : null, hasMore });
     }
     throw new ServiceUnavailableException('推荐列表正在恢复，请稍后重试');

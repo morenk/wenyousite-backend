@@ -131,6 +131,28 @@ describe('NotificationsService', () => {
     );
   });
 
+  it('仅未读和分组先于分页，页尾失效时用原时间及 ID 继续取数', async () => {
+    const createdAt = new Date('2026-01-01T00:00:00Z');
+    const system = { userId: 'u1', type: 'system', isRead: false, createdAt };
+    const invalid = { ...system, id: 'z', postId: 'p', post: { deletedAt: createdAt } };
+    mockPrisma.notification.findMany.mockResolvedValueOnce([invalid, { ...system, id: 'b' }])
+      .mockResolvedValueOnce([{ ...system, id: 'b' }, { ...system, id: 'a' }]);
+    const first = await service.findAll('u1', undefined, 1, ['system'], true);
+    expect(first.items.map((n) => n.id)).toEqual(['b']);
+    expect(first.pagination.hasMore).toBe(true);
+    const [initial, refill] = mockPrisma.notification.findMany.mock.calls;
+    expect(initial[0].where.type).toEqual({ in: ['system'] });
+    expect(initial[0].where.AND[0].AND[0]).toEqual({ isRead: false });
+    expect(refill[0].where.AND[1].OR[1]).toEqual({ createdAt, id: { lt: 'z' } });
+    mockPrisma.notification.findMany.mockResolvedValueOnce([{ ...system, id: 'a' }]);
+    const next = await service.findAll('u1', first.pagination.cursor!, 1, ['system'], true);
+    expect(next.items.map((n) => n.id)).toEqual(['a']);
+    expect(next.pagination.hasMore).toBe(false);
+    const last = mockPrisma.notification.findMany.mock.calls[2][0];
+    expect(last.cursor).toBeUndefined();
+    expect(last.where.AND[1].OR[1]).toEqual({ createdAt, id: { lt: 'b' } });
+  });
+
   it('未读条件应排除管理员隐藏根评论下仍存活的回复', async () => {
     mockPrisma.notification.count.mockResolvedValue(0);
 

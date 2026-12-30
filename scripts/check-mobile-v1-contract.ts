@@ -6,7 +6,7 @@ const coverage = JSON.parse(fs.readFileSync(coveragePath, 'utf8')) as Record<str
 const fixture = JSON.parse(fs.readFileSync(fixturePath, 'utf8')) as Record<string, any>;
 const failures: string[] = [];
 
-const expectedCounts = { total: 271, v1: 126, deferred: 66, notApplicable: 75, infrastructure: 4 };
+const expectedCounts = { total: 275, v1: 130, deferred: 66, notApplicable: 75, infrastructure: 4 };
 for (const [name, expected] of Object.entries(expectedCounts)) {
   if (coverage.counts?.[name] !== expected) {
     failures.push(
@@ -16,6 +16,18 @@ for (const [name, expected] of Object.entries(expectedCounts)) {
 }
 
 const rows = Array.isArray(coverage.operations) ? coverage.operations : [];
+for (const [operationId, method, path] of [
+  ['postBookmarksFindAll', 'GET', '/api/v1/post-bookmarks'],
+  ['postBookmarksStatus', 'GET', '/api/v1/post-bookmarks/{postId}'],
+  ['postBookmarksSave', 'PUT', '/api/v1/post-bookmarks/{postId}'],
+  ['postBookmarksRemove', 'DELETE', '/api/v1/post-bookmarks/{postId}'],
+]) {
+  const operation = rows.find((row: Record<string, unknown>) => row.operationId === operationId);
+  if (operation?.disposition !== 'v1' || operation?.module !== 'social'
+    || operation?.method !== method || operation?.path !== path) {
+    failures.push(operationId + ': 私有楼层收藏须纳入移动端 V1');
+  }
+}
 const textFonts = rows.find((row: Record<string, unknown>) => row.operationId === 'textFontsGetCatalog');
 if (textFonts?.disposition !== 'v1' || textFonts?.module !== 'editor'
   || textFonts?.method !== 'GET' || textFonts?.path !== '/api/v1/meta/text-fonts') {
@@ -104,6 +116,7 @@ for (const section of [
   'momentCommentNavigation',
   'idempotency',
   'unknownEnums',
+  'readingAndMessages',
 ]) {
   if (!Array.isArray(fixture[section]) || fixture[section].length === 0) {
     failures.push(`黄金 fixture 缺少 ${section} 用例`);

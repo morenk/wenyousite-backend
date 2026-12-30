@@ -333,6 +333,7 @@ model User {
   sentNotifications             Notification[]                  @relation("NotificationFromUser")
   reportedReports               Report[]                        @relation("Reporter")
   bookmarks                     UserBookmark[]
+  postBookmarks                 PostBookmark[]
   bookmarkFolders               BookmarkFolder[]
   momentBookmarkFolders         MomentBookmarkFolder[]
   handledReports                Report[]                        @relation("Handler")
@@ -755,6 +756,21 @@ model ThreadInvite {
   @@map("thread_invites")
 }
 
+/// 楼层收藏仅本人可见，不受主题收藏夹公开策略影响。
+model PostBookmark {
+  id        String   @id @default(cuid())
+  userId    String   @map("user_id")
+  postId    String   @map("post_id")
+  createdAt DateTime @default(now()) @map("created_at")
+  user      User     @relation(fields: [userId], references: [id], onDelete: Cascade)
+  post      Post     @relation(fields: [postId], references: [id], onDelete: Cascade)
+
+  @@unique([userId, postId])
+  @@index([userId, createdAt(sort: Desc), id(sort: Desc)], map: "post_bookmarks_recent_idx")
+  @@index([postId])
+  @@map("post_bookmarks")
+}
+
 model UserBookmark {
   id        String   @id @default(cuid())
   userId    String   @map("user_id")
@@ -1114,6 +1130,9 @@ model DirectConversationParticipant {
 }
 
 model DirectMessage {
+  replyToMessageId String?   @map("reply_to_message_id")
+  replyToMessage   DirectMessage?  @relation("QuotedMessage", fields: [replyToMessageId], references: [id], onDelete: SetNull)
+  quotedBy         DirectMessage[] @relation("QuotedMessage")
   id              String    @id @default(cuid())
   conversationId  String    @map("conversation_id")
   senderId        String    @map("sender_id")
@@ -1136,10 +1155,12 @@ model DirectMessage {
   @@index([conversationId, createdAt(sort: Desc), id(sort: Desc)], map: "direct_messages_history_idx")
   @@index([recipientId, readAt, createdAt(sort: Desc)], map: "direct_messages_unread_idx")
   @@index([stickerAssetId])
+  @@index([replyToMessageId])
   @@map("direct_messages")
 }
 
 model Post {
+  bookmarks                PostBookmark[]
   identityRequestHash String? @map("identity_request_hash") @db.VarChar(64)
   identityCreateMode       String?               @map("identity_create_mode") @db.VarChar(7)
   authorIdentitySnapshot   Json?                 @map("author_identity_snapshot")

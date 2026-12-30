@@ -128,7 +128,13 @@ export class ThreadListItemResponseDto {
 }
 
 /** 保留首页专用 schema 名称；字段统一继承主题帖列表卡片契约。 */
-export class HomeThreadListItemResponseDto extends ThreadListItemResponseDto {}
+export class HomeThreadListItemResponseDto extends ThreadListItemResponseDto {
+  @ApiPropertyOptional({ description: '本人具有该主题的玩家身份，游客省略' })
+  isParticipating?: boolean;
+
+  @ApiPropertyOptional({ description: '本人已订阅整帖，游客省略' })
+  isSubscribed?: boolean;
+}
 
 /** 公开收藏保留原 schema 名称，不返回私有收藏记录元数据。 */
 export class BookmarkThreadResponseDto extends ThreadListItemResponseDto {}

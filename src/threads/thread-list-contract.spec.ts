@@ -78,6 +78,12 @@ describe('列表卡片 OpenAPI 契约', () => {
       expect(schema.required).toEqual(expect.arrayContaining(baseRequired));
     }
 
+    const home = contract.components.schemas.HomeThreadListItemResponseDto;
+    for (const field of ['isParticipating', 'isSubscribed']) {
+      expect(home.properties?.[field]).toMatchObject({ type: 'boolean' });
+      expect(home.required).not.toContain(field);
+      expect(contract.components.schemas.SearchThreadResponseDto.properties?.[field]).toBeUndefined();
+    }
     expect(paginatedItemSchema('/api/v1/threads')).toBe('HomeThreadListItemResponseDto');
     expect(paginatedItemSchema('/api/v1/search/threads')).toBe('SearchThreadResponseDto');
     expect(paginatedItemSchema('/api/v1/bookmarks')).toBe('OwnBookmarkThreadResponseDto');
